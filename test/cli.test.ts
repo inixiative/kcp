@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { apiToken, main, type Terminal, usage } from '../src/cli';
 import { SelectorError } from '../src/selectors';
-import { credentials, id, overview, token43 } from './fixtures';
+import { answerKingdomRead, credentials, id, kingdomReads, token43 } from './fixtures';
 
 const env = { KCP_HOME: '/nonexistent/kcp-test-home', KINGDOM_URL: 'http://localhost:4100' };
 const token = `test_user_${'c'.repeat(48)}`;
@@ -31,7 +31,12 @@ beforeAll(() => {
     fetch: async (request) => {
       const path = new URL(request.url).pathname;
       if (request.headers.get('authorization') === `Bearer ${token}`) {
-        if (path === '/api/v1/me/overview') return Response.json({ data: overview() });
+        const body =
+          request.method === 'POST' && path !== '/api/v1/access/enrollSignet'
+            ? await request.json()
+            : null;
+        const read = answerKingdomRead({ method: request.method, path, body }, kingdomReads());
+        if (read) return read;
         if (path === '/api/v1/access/enrollSignet') {
           enrolled.push(((await request.json()) as { signetId: string }).signetId);
           return Response.json({ data: credentials() });
@@ -75,7 +80,7 @@ describe('kcp', () => {
   test('git is refused: it is the local credential-helper path', async () => {
     await expect(main(['git', 'push'], env)).rejects.toThrow(/credential helper/);
   });
-  test('map needs an API token: the overview is a user route', async () => {
+  test('map needs an API token: the routes it reads are user routes', async () => {
     await expect(main(['map'], env)).rejects.toThrow(/Kingdom API token/);
   });
   test('unknown login flags are refused', async () => {

@@ -1,6 +1,6 @@
 {
   "name": "@inixiative/kcp",
-  "version": "0.2.3",
+  "version": "0.3.0",
   "description": "KCP, the Kingdom CLI proxy: sign in to Kingdom once, then run CLI commands as typed Signet operations Kingdom executes with the credential it holds.",
   "type": "module",
   "main": "src/index.ts",
@@ -32,6 +32,7 @@
   ],
   "license": "MIT",
   "dependencies": {
+    "@inixiative/integrations": "^0.4.2",
     "@inixiative/signet": "^0.30.0",
     "zod": "^4.3.6"
   },
