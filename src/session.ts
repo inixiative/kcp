@@ -37,8 +37,8 @@ import { saveKingdomUrl } from './kingdom';
 import {
   enrollableSignets,
   fetchKingdomReach,
-  integrationFamily,
-  type ReachSignet,
+  providerFamilyOfIntegration,
+  type ReceivedSignet,
   signetIntegrationIds,
 } from './kingdomReach';
 import type { ProviderFamily } from './selectors';
@@ -177,7 +177,7 @@ export async function loginWithToken(input: {
     return integration ? ownerRefSchema.parse(integration) : undefined;
   };
   /** The owner of every integration the Signet reaches, when they share one; else none is recorded. */
-  const signetOwner = (signet: ReachSignet): OwnerRef | undefined => {
+  const signetOwner = (signet: ReceivedSignet): OwnerRef | undefined => {
     const owners = signetIntegrationIds(signet).map(ownerOf);
     const [first] = owners;
     return first && owners.every((owner) => owner && ownerKey(owner) === ownerKey(first))
@@ -187,7 +187,7 @@ export async function loginWithToken(input: {
   if (input.request) {
     const { integrationId, operations } = input.request;
     const resources = reach.resources.filter(
-      (resource) => resource.integrationId === integrationId && resource.enabled,
+      (resource) => resource.integrationId === integrationId && resource.status === 'tracked',
     );
     if (!resources.length)
       throw Error(`Kingdom shows you no resources on integration ${integrationId} to ask for`);
@@ -227,7 +227,7 @@ export async function loginWithToken(input: {
     const held = new Set((await heldCredentials(directory)).map((item) => item.signetId));
     const candidates = enrollable.flatMap((signet): EnrollCandidate[] => {
       const integrations = signetIntegrationIds(signet).flatMap((integrationId) => {
-        const family = integrationFamily(reach, integrationId);
+        const family = providerFamilyOfIntegration(reach, integrationId);
         return family ? [{ integrationId, family }] : [];
       });
       return integrations.length && !held.has(signet.id)

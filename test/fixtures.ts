@@ -139,7 +139,7 @@ export const kingdomReads = (): Record<string, unknown> => ({
       integrationId: id(1),
       name: 'api',
       kind: 'service',
-      enabled: true,
+      status: 'tracked',
       externalId: 'x',
     },
     {
@@ -147,7 +147,7 @@ export const kingdomReads = (): Record<string, unknown> => ({
       integrationId: id(1),
       name: 'old',
       kind: 'service',
-      enabled: false,
+      status: 'untracked',
       externalId: 'y',
     },
   ],

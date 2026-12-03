@@ -3,8 +3,8 @@ import {
   enrollableSignets,
   fetchKingdomReach,
   formatMap,
-  integrationFamily,
   kingdomMap,
+  providerFamilyOfIntegration,
 } from '../src/kingdomReach';
 import { answerKingdomRead, id, kingdomReads, orgOwner, tribe, viewer } from './fixtures';
 
@@ -46,7 +46,7 @@ describe('kingdom reach', () => {
       `/api/v1/organization/${tribe}/integrations`,
       '/api/v1/me/signets/received',
     ]);
-    expect(read.viewerUserId).toBe(viewer);
+    expect(read.userId).toBe(viewer);
     expect(read.integrations.map((integration) => integration.id)).toEqual([id(1), id(3), id(5)]);
   });
   test('an owner whose list Kingdom refuses is left out; any other failure throws', async () => {
@@ -69,12 +69,12 @@ describe('kingdom reach', () => {
   });
   test("a provider's family comes from the integration catalog; families KCP doesn't serve are null", async () => {
     const read = await reach();
-    expect(integrationFamily(read, id(1))).toBe('railway');
-    expect(integrationFamily(read, id(3))).toBe('github');
-    expect(integrationFamily(read, id(5))).toBeNull();
-    expect(integrationFamily(read, id(99))).toBeNull();
+    expect(providerFamilyOfIntegration(read, id(1))).toBe('railway');
+    expect(providerFamilyOfIntegration(read, id(3))).toBe('github');
+    expect(providerFamilyOfIntegration(read, id(5))).toBeNull();
+    expect(providerFamilyOfIntegration(read, id(99))).toBeNull();
   });
-  test('maps owners to their live integrations, marking held Signets', async () => {
+  test('maps owners to their not-deleted integrations, marking held Signets', async () => {
     const owners = kingdomMap(await reach(), new Set([id(11)]));
     expect(owners.map((owner) => owner.name)).toEqual(['Personal', 'Tribe']);
     const tribeGroup = owners[1];

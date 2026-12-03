@@ -25,7 +25,7 @@ const resourceSchema = z.object({
   integrationId: z.uuid(),
   name: z.string(),
   kind: z.string(),
-  enabled: z.boolean(),
+  status: z.enum(['tracked', 'missing', 'untracked']),
 });
 
 const signetSchema = z.object({
@@ -48,41 +48,50 @@ const batchAnswerSchema = z.object({
   data: z.object({ batch: z.array(z.array(z.object({ status: z.number(), body: z.unknown() }))) }),
 });
 
-export type ReachOwner = { key: string; name: string; owner: OwnerRef; listPath: string };
-export type ReachIntegration = z.infer<typeof integrationSchema>;
-export type ReachSignet = z.infer<typeof signetSchema>;
+export type ReachableOwner = {
+  key: string;
+  name: string;
+  owner: OwnerRef;
+  integrationsPath: string;
+};
+export type OwnerIntegration = z.infer<typeof integrationSchema>;
+export type ReceivedSignet = z.infer<typeof signetSchema>;
 export type KingdomReach = {
-  viewerUserId: string;
-  owners: ReachOwner[];
-  integrations: ReachIntegration[];
+  userId: string;
+  owners: ReachableOwner[];
+  integrations: OwnerIntegration[];
   resources: z.infer<typeof resourceSchema>[];
-  signets: ReachSignet[];
+  receivedSignets: ReceivedSignet[];
 };
 
 const everyRow = 'pageSize=10000';
 const requestsPerRound = 50;
 const refusedOwnerStatuses = new Set([403, 404]);
 
-const ownersOf = (me: z.infer<typeof meSchema>): ReachOwner[] => {
+const ownersOf = (me: z.infer<typeof meSchema>): ReachableOwner[] => {
   const organizationName = (organizationId: string) =>
     me.organizations.find((organization) => organization.id === organizationId)?.name ??
     organizationId;
   const spaceName = (spaceId: string) =>
     me.spaces.find((space) => space.id === spaceId)?.name ?? spaceId;
-  const reachOwner = (owner: OwnerRef, name: string, listPath: string): ReachOwner => ({
+  const reachableOwner = (
+    owner: OwnerRef,
+    name: string,
+    integrationsPath: string,
+  ): ReachableOwner => ({
     key: ownerKey(owner),
     name,
     owner,
-    listPath,
+    integrationsPath,
   });
   return [
-    reachOwner(
+    reachableOwner(
       { ownerModel: 'User', userId: me.id, organizationId: null, spaceId: null },
       'Personal',
       '/api/v1/me/integrations',
     ),
     ...me.organizationUsers.map((membership) =>
-      reachOwner(
+      reachableOwner(
         {
           ownerModel: 'OrganizationUser',
           userId: me.id,
@@ -94,7 +103,7 @@ const ownersOf = (me: z.infer<typeof meSchema>): ReachOwner[] => {
       ),
     ),
     ...me.spaceUsers.map((membership) =>
-      reachOwner(
+      reachableOwner(
         {
           ownerModel: 'SpaceUser',
           userId: me.id,
@@ -106,7 +115,7 @@ const ownersOf = (me: z.infer<typeof meSchema>): ReachOwner[] => {
       ),
     ),
     ...me.organizations.map((organization) =>
-      reachOwner(
+      reachableOwner(
         {
           ownerModel: 'Organization',
           userId: null,
@@ -118,7 +127,7 @@ const ownersOf = (me: z.infer<typeof meSchema>): ReachOwner[] => {
       ),
     ),
     ...me.spaces.map((space) =>
-      reachOwner(
+      reachableOwner(
         {
           ownerModel: 'Space',
           userId: null,
@@ -134,7 +143,7 @@ const ownersOf = (me: z.infer<typeof meSchema>): ReachOwner[] => {
 
 /**
  * Reads what the person a Kingdom API token belongs to can reach: `GET /me`, then one batch of
- * every owner's integration list and the Signets issued to them, then one batch of each live
+ * every owner's integration list and the Signets issued to them, then one batch of each not-deleted
  * integration's resources. Every read is an ordinary Kingdom route; a user route takes a JWT or an
  * API token, not a Signet presentation.
  */
@@ -173,7 +182,7 @@ export async function fetchKingdomReach(
     }
     return answers;
   };
-  const answerOf = (
+  const rowsOrNullWhenRefused = (
     answer: { status: number; body: unknown } | undefined,
     path: string,
   ): unknown[] | null => {
@@ -187,51 +196,59 @@ export async function fetchKingdomReach(
   const me = meSchema.parse(z.object({ data: z.unknown() }).parse(await send('/api/v1/me')).data);
   const owners = ownersOf(me);
   const signetsPath = '/api/v1/me/signets/received';
-  const firstPaths = [...owners.map((owner) => owner.listPath), signetsPath];
+  const firstPaths = [...owners.map((owner) => owner.integrationsPath), signetsPath];
   const firstAnswers = await batch(firstPaths);
   const integrations = owners.flatMap(
     (owner, index) =>
       listSchema(integrationSchema).parse({
-        data: answerOf(firstAnswers[index], owner.listPath) ?? [],
+        data: rowsOrNullWhenRefused(firstAnswers[index], owner.integrationsPath) ?? [],
       }).data,
   );
   const reachedOwners = owners.filter(
-    (owner, index) => answerOf(firstAnswers[index], owner.listPath) !== null,
+    (owner, index) => rowsOrNullWhenRefused(firstAnswers[index], owner.integrationsPath) !== null,
   );
   const signets = listSchema(signetSchema).parse({
-    data: answerOf(firstAnswers[owners.length], signetsPath) ?? [],
+    data: rowsOrNullWhenRefused(firstAnswers[owners.length], signetsPath) ?? [],
   }).data;
-  const live = [
+  const notDeletedIntegrations = [
     ...new Map(
       integrations
         .filter((integration) => !integration.deletedAt)
         .map((integration) => [integration.id, integration]),
     ).values(),
   ];
-  const resourcePaths = live.map(
+  const resourcePaths = notDeletedIntegrations.map(
     (integration) => `/api/v1/integration/${integration.id}/integrationResources`,
   );
   const resourceAnswers = await batch(resourcePaths);
   const resources = resourcePaths.flatMap(
     (path, index) =>
-      listSchema(resourceSchema).parse({ data: answerOf(resourceAnswers[index], path) ?? [] }).data,
+      listSchema(resourceSchema).parse({
+        data: rowsOrNullWhenRefused(resourceAnswers[index], path) ?? [],
+      }).data,
   );
-  return { viewerUserId: me.id, owners: reachedOwners, integrations: live, resources, signets };
+  return {
+    userId: me.id,
+    owners: reachedOwners,
+    integrations: notDeletedIntegrations,
+    resources,
+    receivedSignets: signets,
+  };
 }
 
 /** A Signet issued to the viewer that can still be enrolled. */
 export const enrollableSignets = (reach: KingdomReach, now = new Date()) =>
-  reach.signets.filter(
+  reach.receivedSignets.filter(
     (signet) =>
       signet.recipientModel === 'User' &&
-      signet.recipientUserId === reach.viewerUserId &&
+      signet.recipientUserId === reach.userId &&
       !signet.closedAt &&
       !signet.deletedAt &&
       (!signet.expiresAt || signet.expiresAt > now),
   );
 
 /** The integrations a Signet grants resources on, in first-seen order. */
-export const signetIntegrationIds = (signet: ReachSignet) => [
+export const signetIntegrationIds = (signet: ReceivedSignet) => [
   ...new Set(
     signet.grants.flatMap((grant) =>
       grant.resourceModel === 'IntegrationResource' && grant.integrationId
@@ -242,7 +259,7 @@ export const signetIntegrationIds = (signet: ReachSignet) => [
 ];
 
 /** The provider family KCP serves that an integration belongs to, by the integration catalog; null for any other. */
-export function integrationFamily(
+export function providerFamilyOfIntegration(
   reach: KingdomReach,
   integrationId: string,
 ): ProviderFamily | null {
@@ -273,7 +290,7 @@ export type MapOwner = {
 /** Owners → integrations, every owner the viewer can reach, with the Signets this machine holds. */
 export function kingdomMap(reach: KingdomReach, heldSignetIds: ReadonlySet<string> = new Set()) {
   const heldOn = (integrationId: string) =>
-    reach.signets
+    reach.receivedSignets
       .filter(
         (signet) =>
           heldSignetIds.has(signet.id) && signetIntegrationIds(signet).includes(integrationId),
@@ -293,7 +310,9 @@ export function kingdomMap(reach: KingdomReach, heldSignetIds: ReadonlySet<strin
       enabled: integration.enabled,
       held: heldOn(integration.id),
       resources: reach.resources
-        .filter((resource) => resource.integrationId === integration.id && resource.enabled)
+        .filter(
+          (resource) => resource.integrationId === integration.id && resource.status === 'tracked',
+        )
         .map(({ id, name, kind }) => ({ id, name, kind })),
     });
   }

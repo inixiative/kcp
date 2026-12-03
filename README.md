@@ -30,7 +30,7 @@ Every login ends the same way: a device key plus one credential file per Signet,
 - **`kcp login --signet <file>`** copies an existing credential file in; its key stays where it is. **`--signet <id>`** enrolls that Signet through the paired installation (`enrollInstallationSignet`), or as its person with `--token`.
 - **`kcp logout`** withdraws an open pairing and deletes this machine's key and Signets for that Kingdom. Revoking stays with Kingdom, so it prints the Signet ids (and the KCP integration, if paired) the owner should revoke there. A withdrawal Kingdom refused is reported, and the command exits 1.
 - **`kcp status`** shows the pairing and each held Signet as Kingdom describes it now (`described`, `revoked` or `unavailable`), with its integration, provider and owner.
-- **`kcp map`** prints every owner you can reach and their integrations, with ids to pass to `-i`, and marks the Signets this machine holds. `--json` prints the structure. It reads Kingdom's ordinary routes as you: `GET /me` for your memberships, then one `POST /batch/execute` of every owner's integration list (`/me/integrations`, `/organization/:id/integrations`, `/space/:id/integrations`, `/organizationUser/:id/integrations`, `/spaceUser/:id/integrations`) with `/me/signets/received`, then one batch of each live integration's `/integration/:id/integrationResources`. An owner whose list Kingdom refuses is left out.
+- **`kcp map`** prints every owner you can reach and their integrations, with ids to pass to `-i`, and marks the Signets this machine holds. `--json` prints the structure. It reads Kingdom's ordinary routes as you: `GET /me` for your memberships, then one `POST /batch/execute` of every owner's integration list (`/me/integrations`, `/organization/:id/integrations`, `/space/:id/integrations`, `/organizationUser/:id/integrations`, `/spaceUser/:id/integrations`) with `/me/signets/received`, then one batch of each not-deleted integration's `/integration/:id/integrationResources`. An owner whose list Kingdom refuses is left out.
 
 The Kingdom is `--url`, else `KINGDOM_URL`, else the one the last login used, else `https://api.kingdom.inixiative.com`.
 
@@ -100,7 +100,7 @@ Waiting on Kingdom and `@inixiative/signet`:
 
 ## Moving from Foundry
 
-The generic installation helpers live in `@inixiative/signet` (0.8.0), so KCP, Foundry, Archive and Oracle share one implementation; KCP imports them. Foundry (`packages/foundry/src/providers/`) can import them in place of its own. Their signatures take a root directory where Foundry's took its config directory (Foundry passes `kingdomInstallationRoot(configDir)`).
+The generic installation helpers notDeletedIntegrations in `@inixiative/signet` (0.8.0), so KCP, Foundry, Archive and Oracle share one implementation; KCP imports them. Foundry (`packages/foundry/src/providers/`) can import them in place of its own. Their signatures take a root directory where Foundry's took its config directory (Foundry passes `kingdomInstallationRoot(configDir)`).
 
 | Foundry | Now | Signature difference |
 |---|---|---|
