@@ -1,0 +1,100 @@
+import { describe, expect, test } from 'bun:test';
+import {
+  enrollableSignets,
+  fetchKingdomReach,
+  formatMap,
+  integrationFamily,
+  kingdomMap,
+} from '../src/kingdomReach';
+import { answerKingdomRead, id, kingdomReads, orgOwner, tribe, viewer } from './fixtures';
+
+const kingdomAt = (reads = kingdomReads()) => {
+  const seen: { method: string; path: string; authorization: string | null; body: unknown }[] = [];
+  const transport = (async (input: string | URL | Request, init?: RequestInit) => {
+    const path = new URL(String(input)).pathname;
+    const method = init?.method ?? 'GET';
+    const body = init?.body ? JSON.parse(String(init.body)) : null;
+    seen.push({
+      method,
+      path,
+      authorization: new Headers(init?.headers).get('authorization'),
+      body,
+    });
+    return answerKingdomRead({ method, path, body }, reads) ?? new Response('no', { status: 404 });
+  }) as typeof fetch;
+  return { seen, transport };
+};
+
+const reach = () => {
+  const { transport } = kingdomAt();
+  return fetchKingdomReach('http://localhost:4100', 'test_user_token', transport);
+};
+
+describe('kingdom reach', () => {
+  test('reads /me, then one batch of owner lists and received Signets, then one of resources', async () => {
+    const { seen, transport } = kingdomAt();
+    const read = await fetchKingdomReach('http://localhost:4100', 'test_user_token', transport);
+    expect(seen.map(({ method, path }) => `${method} ${path}`)).toEqual([
+      'GET /api/v1/me',
+      'POST /api/v1/batch/execute',
+      'POST /api/v1/batch/execute',
+    ]);
+    expect(seen.every((call) => call.authorization === 'Bearer test_user_token')).toBe(true);
+    const firstBatch = seen[1]?.body as { requests: { path: string }[][] };
+    expect(firstBatch.requests[0]?.map(({ path }) => path.split('?')[0])).toEqual([
+      '/api/v1/me/integrations',
+      `/api/v1/organization/${tribe}/integrations`,
+      '/api/v1/me/signets/received',
+    ]);
+    expect(read.viewerUserId).toBe(viewer);
+    expect(read.integrations.map((integration) => integration.id)).toEqual([id(1), id(3), id(5)]);
+  });
+  test('an owner whose list Kingdom refuses is left out; any other failure throws', async () => {
+    const reads = kingdomReads();
+    delete reads[`/api/v1/organization/${tribe}/integrations`];
+    const { transport } = kingdomAt(reads);
+    const read = await fetchKingdomReach('http://localhost:4100', 'test_user_token', transport);
+    expect(read.owners.map((owner) => owner.name)).toEqual(['Personal']);
+    const refused = (async () => new Response('nope', { status: 401 })) as unknown as typeof fetch;
+    await expect(
+      fetchKingdomReach('http://localhost:4100', 'test_user_token', refused),
+    ).rejects.toThrow(/\(401\)/);
+  });
+  test('enrollable: issued to the viewer, not revoked, closed or expired', async () => {
+    expect(enrollableSignets(await reach()).map((signet) => signet.id)).toEqual([
+      id(11),
+      id(14),
+      id(15),
+    ]);
+  });
+  test("a provider's family comes from the integration catalog; families KCP doesn't serve are null", async () => {
+    const read = await reach();
+    expect(integrationFamily(read, id(1))).toBe('railway');
+    expect(integrationFamily(read, id(3))).toBe('github');
+    expect(integrationFamily(read, id(5))).toBeNull();
+    expect(integrationFamily(read, id(99))).toBeNull();
+  });
+  test('maps owners to their live integrations, marking held Signets', async () => {
+    const owners = kingdomMap(await reach(), new Set([id(11)]));
+    expect(owners.map((owner) => owner.name)).toEqual(['Personal', 'Tribe']);
+    const tribeGroup = owners[1];
+    expect(tribeGroup?.owner).toEqual(orgOwner(tribe));
+    expect(tribeGroup?.integrations.map((integration) => integration.id)).toEqual([
+      id(1),
+      id(3),
+      id(5),
+    ]);
+    expect(tribeGroup?.integrations[0]).toEqual({
+      id: id(1),
+      name: 'Tribe Railway',
+      provider: 'railway',
+      enabled: true,
+      held: [id(11)],
+      resources: [{ id: id(21), name: 'api', kind: 'service' }],
+    });
+    const text = formatMap(owners);
+    expect(text).toContain('Personal');
+    expect(text).toContain('(no integrations)');
+    expect(text).toContain(`railway  Tribe Railway  -i ${id(1)}  [held ${id(11)}]`);
+  });
+});

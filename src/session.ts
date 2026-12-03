@@ -36,11 +36,11 @@ import { z } from 'zod';
 import { saveKingdomUrl } from './kingdom';
 import {
   enrollableSignets,
+  fetchKingdomReach,
   integrationFamily,
-  type OverviewSignet,
-  readOverview,
+  type ReachSignet,
   signetIntegrationIds,
-} from './overview';
+} from './kingdomReach';
 import type { ProviderFamily } from './selectors';
 
 /** The installation kind a KCP pairs as. Kingdom and `@inixiative/signet` don't declare it yet. */
@@ -170,15 +170,15 @@ export async function loginWithToken(input: {
   const url = kingdomUrl(input.url);
   await privateDirectory(input.home);
   const { keyFile, directory } = await installationDirectory(input.home, url);
-  const overview = await readOverview(url, input.apiToken);
+  const reach = await fetchKingdomReach(url, input.apiToken);
   const name = installationName(input.name);
   const ownerOf = (integrationId: string): OwnerRef | undefined => {
-    const integration = overview.integrations.find((item) => item.id === integrationId);
+    const integration = reach.integrations.find((item) => item.id === integrationId);
     return integration ? ownerRefSchema.parse(integration) : undefined;
   };
   /** The owner of every integration the Signet reaches, when they share one; else none is recorded. */
-  const signetOwner = (signet: OverviewSignet): OwnerRef | undefined => {
-    const owners = signetIntegrationIds(overview, signet).map(ownerOf);
+  const signetOwner = (signet: ReachSignet): OwnerRef | undefined => {
+    const owners = signetIntegrationIds(signet).map(ownerOf);
     const [first] = owners;
     return first && owners.every((owner) => owner && ownerKey(owner) === ownerKey(first))
       ? first
@@ -186,7 +186,7 @@ export async function loginWithToken(input: {
   };
   if (input.request) {
     const { integrationId, operations } = input.request;
-    const resources = overview.resources.filter(
+    const resources = reach.resources.filter(
       (resource) => resource.integrationId === integrationId && resource.enabled,
     );
     if (!resources.length)
@@ -217,7 +217,7 @@ export async function loginWithToken(input: {
     await saveKingdomUrl(input.home, url);
     return { url, signetIds: [collected.signetId] };
   }
-  const enrollable = enrollableSignets(overview);
+  const enrollable = enrollableSignets(reach);
   let chosen: typeof enrollable;
   if (input.signetId) {
     chosen = enrollable.filter((signet) => signet.id === input.signetId);
@@ -226,8 +226,8 @@ export async function loginWithToken(input: {
   } else {
     const held = new Set((await heldCredentials(directory)).map((item) => item.signetId));
     const candidates = enrollable.flatMap((signet): EnrollCandidate[] => {
-      const integrations = signetIntegrationIds(overview, signet).flatMap((integrationId) => {
-        const family = integrationFamily(overview, integrationId);
+      const integrations = signetIntegrationIds(signet).flatMap((integrationId) => {
+        const family = integrationFamily(reach, integrationId);
         return family ? [{ integrationId, family }] : [];
       });
       return integrations.length && !held.has(signet.id)

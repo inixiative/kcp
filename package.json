@@ -1,6 +1,6 @@
 {
   "name": "@inixiative/kcp",
-  "version": "0.2.3",
+  "version": "0.3.0",
   "description": "KCP, the Kingdom CLI proxy: sign in to Kingdom once, then run CLI commands as typed Signet operations Kingdom executes with the credential it holds.",
   "type": "module",
   "main": "src/index.ts",
@@ -21,7 +21,7 @@
     "check": "inixiative-config bounded -- bun run check:all",
     "prepublishOnly": "bun run check",
     "lint": "biome check .",
-    "prepare": "if git rev-parse --git-dir >/dev/null 2>&1; then lefthook install; fi"
+    "prepare": "if git rev-parse --git-dir >/dev/null 2>&1; then root=\"$(dirname \"$(git rev-parse --path-format=absolute --git-common-dir)\")\"; if [ -x \"$root/node_modules/.bin/lefthook\" ]; then (cd \"$root\" && ./node_modules/.bin/lefthook install); fi; fi"
   },
   "keywords": [
     "kingdom",
@@ -32,6 +32,7 @@
   ],
   "license": "MIT",
   "dependencies": {
+    "@inixiative/integrations": "^0.4.2",
     "@inixiative/signet": "^0.30.0",
     "zod": "^4.3.6"
   },

@@ -21,13 +21,13 @@ import {
   supportedInstallationKind,
 } from '../src/session';
 import {
+  answerKingdomRead,
   credentials,
   description,
-  grantRow,
   holdSignet,
   id,
+  kingdomReads,
   orgOwner,
-  overview,
   token43,
   tribe,
   viewer,
@@ -44,11 +44,11 @@ const home = async () => {
   return directory;
 };
 
-/** What the loopback Kingdom answers for `/me/overview` and `installationInquiries`. */
-let currentOverview: ReturnType<typeof overview> = overview();
+/** What the loopback Kingdom answers for its reads and `installationInquiries`. */
+let currentReads = kingdomReads();
 let inquiriesStatus = 200;
 afterEach(() => {
-  currentOverview = overview();
+  currentReads = kingdomReads();
   inquiriesStatus = 200;
 });
 const enrolls = () => calls.filter((call) => call.path === '/api/v1/access/enrollSignet');
@@ -70,7 +70,8 @@ beforeAll(() => {
         dpop: request.headers.has('dpop'),
         body,
       });
-      if (path === '/api/v1/me/overview') return Response.json({ data: currentOverview });
+      const read = answerKingdomRead({ method: request.method, path, body }, currentReads);
+      if (read) return read;
       if (path === '/api/v1/access/nonce') return Response.json({ data: { nonce: token43('n') } });
       if (path === '/api/v1/access/enrollSignet') {
         // Slow enough that two unlocked logins would both enroll.
@@ -180,19 +181,14 @@ describe('login', () => {
     ]);
   });
 
-  test("--token offers Signets issued to the person's memberships", async () => {
-    const base = overview();
-    const template = base.signets[0];
+  test('--token offers only Signets issued to the person, not those their integrations hold', async () => {
+    const received = currentReads['/api/v1/me/signets/received'] as Record<string, unknown>[];
+    const template = received[0];
     if (!template) throw Error('fixture');
-    currentOverview = {
-      ...base,
-      signets: [
-        { ...template, id: id(41), recipientModel: 'OrganizationUser', recipientUserId: viewer },
-        { ...template, id: id(42), recipientModel: 'SpaceUser', recipientUserId: viewer },
-        { ...template, id: id(43), recipientModel: 'OrganizationUser', recipientUserId: id(600) },
-      ],
-      signetResources: [41, 42, 43].map((n) => grantRow(id(n), id(1))),
-    };
+    currentReads['/api/v1/me/signets/received'] = [
+      { ...template, id: id(41) },
+      { ...template, id: id(42), recipientModel: 'Integration', recipientUserId: null },
+    ];
     const offered: string[] = [];
     await loginWithToken({
       home: await home(),
@@ -203,7 +199,7 @@ describe('login', () => {
         return true;
       },
     });
-    expect(offered).toEqual([id(41), id(42)]);
+    expect(offered).toEqual([id(41)]);
   });
 
   test('two logins racing on one home enroll each Signet once: the hold lock serializes them', async () => {
