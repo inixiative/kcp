@@ -258,12 +258,24 @@ export const signetIntegrationIds = (signet: ReceivedSignet) => [
   ),
 ];
 
+/** The provider a received grant names for an integration the viewer cannot list (signet 0.31). */
+const providerNamedByReceivedGrants = (reach: KingdomReach, integrationId: string) =>
+  reach.receivedSignets
+    .flatMap((signet) => signet.grants)
+    .flatMap((grant) =>
+      grant.resourceModel !== 'Project' && grant.integrationId === integrationId && grant.provider
+        ? [grant.provider]
+        : [],
+    )[0];
+
 /** The provider family KCP serves that an integration belongs to, by the integration catalog; null for any other. */
 export function providerFamilyOfIntegration(
   reach: KingdomReach,
   integrationId: string,
 ): ProviderFamily | null {
-  const provider = reach.integrations.find((item) => item.id === integrationId)?.provider;
+  const provider =
+    reach.integrations.find((item) => item.id === integrationId)?.provider ??
+    providerNamedByReceivedGrants(reach, integrationId);
   const knownProvider = providerSchema.safeParse(provider);
   if (!knownProvider.success) return null;
   const parsed = providerFamilySchema.safeParse(
@@ -284,8 +296,15 @@ export type MapIntegration = {
 export type MapOwner = {
   key: string;
   name: string;
-  owner: OwnerRef;
+  /** Null for integrations reached only through a held Signet, whose owner the viewer cannot read. */
+  owner: OwnerRef | null;
   integrations: MapIntegration[];
+};
+
+const sharedWithYou = {
+  key: 'shared',
+  name: 'Shared with you',
+  owner: null,
 };
 
 /** Owners → integrations, every owner the viewer can reach, with the Signets this machine holds. */
@@ -300,6 +319,15 @@ export function kingdomMap(reach: KingdomReach, heldSignetIds: ReadonlySet<strin
   const groups = new Map<string, MapOwner>(
     reach.owners.map(({ key, name, owner }) => [key, { key, name, owner, integrations: [] }]),
   );
+  const listedIntegrationIds = new Set(reach.integrations.map((integration) => integration.id));
+  const sharedIntegrationIds = [
+    ...new Set(
+      reach.receivedSignets
+        .filter((signet) => heldSignetIds.has(signet.id))
+        .flatMap(signetIntegrationIds)
+        .filter((integrationId) => !listedIntegrationIds.has(integrationId)),
+    ),
+  ];
   for (const integration of reach.integrations) {
     const owner = ownerRefSchema.parse(integration);
     const key = ownerKey(owner);
@@ -317,7 +345,17 @@ export function kingdomMap(reach: KingdomReach, heldSignetIds: ReadonlySet<strin
         .map(({ id, name, kind }) => ({ id, name, kind })),
     });
   }
-  return [...groups.values()];
+  const shared: MapOwner['integrations'] = sharedIntegrationIds.map((integrationId) => ({
+    id: integrationId,
+    name: providerNamedByReceivedGrants(reach, integrationId) ?? integrationId,
+    provider: providerNamedByReceivedGrants(reach, integrationId) ?? null,
+    enabled: true,
+    held: heldOn(integrationId),
+    resources: [],
+  }));
+  return shared.length
+    ? [...groups.values(), { ...sharedWithYou, integrations: shared }]
+    : [...groups.values()];
 }
 
 /** Compact text: one line per owner, then one indented line per integration. */

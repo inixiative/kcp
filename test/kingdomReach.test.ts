@@ -6,7 +6,7 @@ import {
   kingdomMap,
   providerFamilyOfIntegration,
 } from '../src/kingdomReach';
-import { answerKingdomRead, id, kingdomReads, orgOwner, tribe, viewer } from './fixtures';
+import { answerKingdomRead, grant, id, kingdomReads, orgOwner, tribe, viewer } from './fixtures';
 
 const kingdomAt = (reads = kingdomReads()) => {
   const seen: { method: string; path: string; authorization: string | null; body: unknown }[] = [];
@@ -73,6 +73,39 @@ describe('kingdom reach', () => {
     expect(providerFamilyOfIntegration(read, id(3))).toBe('github');
     expect(providerFamilyOfIntegration(read, id(5))).toBeNull();
     expect(providerFamilyOfIntegration(read, id(99))).toBeNull();
+  });
+  test('a Signet on an integration the viewer cannot list takes its provider from the grant, and maps under Shared with you', async () => {
+    const reads = kingdomReads();
+    const received = reads['/api/v1/me/signets/received'] as Record<string, unknown>[];
+    reads['/api/v1/me/signets/received'] = [
+      ...received,
+      {
+        ...received[0],
+        id: id(16),
+        name: 'Railway from another organization',
+        grants: [{ ...grant(id(40)), provider: 'railway' }],
+      },
+    ];
+    const { transport } = kingdomAt(reads);
+    const read = await fetchKingdomReach('http://localhost:4100', 'test_user_token', transport);
+    expect(providerFamilyOfIntegration(read, id(40))).toBe('railway');
+    const owners = kingdomMap(read, new Set([id(16)]));
+    expect(owners.at(-1)).toEqual({
+      key: 'shared',
+      name: 'Shared with you',
+      owner: null,
+      integrations: [
+        {
+          id: id(40),
+          name: 'railway',
+          provider: 'railway',
+          enabled: true,
+          held: [id(16)],
+          resources: [],
+        },
+      ],
+    });
+    expect(kingdomMap(read, new Set()).map((owner) => owner.key)).not.toContain('shared');
   });
   test('maps owners to their not-deleted integrations, marking held Signets', async () => {
     const owners = kingdomMap(await reach(), new Set([id(11)]));
