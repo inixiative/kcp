@@ -2,8 +2,8 @@
 import { parseArgs } from 'node:util';
 import { heldCredentials, installationPaths } from '@inixiative/signet';
 import { defaultKingdomUrl, kcpHome, savedKingdomUrl } from './kingdom';
+import { fetchKingdomReach, formatMap, kingdomMap } from './kingdomReach';
 import { NoOperationsError } from './operations';
-import { formatMap, kingdomMap, readOverview } from './overview';
 import { RouteError, runCommand } from './run';
 import { redactSecrets } from './secrets';
 import { SelectorError } from './selectors';
@@ -205,11 +205,11 @@ export async function main(argv: readonly string[], env = process.env, io = term
   }
   if (!token)
     throw Error(
-      'kcp map reads /me/overview, which takes a Kingdom API token (--token - or --token env), not a Signet',
+      'kcp map reads your Kingdom owners, integrations and Signets as you, which takes a Kingdom API token (--token - or --token env), not a Signet',
     );
   const held = await heldCredentials(installationPaths(home, url).directory);
   const owners = kingdomMap(
-    await readOverview(url, token),
+    await fetchKingdomReach(url, token),
     new Set(held.map((credential) => credential.signetId)),
   );
   console.log(values.json ? JSON.stringify(owners, null, 2) : formatMap(owners));

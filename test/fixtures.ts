@@ -72,162 +72,111 @@ export const description = (signet: {
   holder: null,
 });
 
-const ownerGroup = (owner: OwnerRef, name: string) => ({
-  id: [owner.ownerModel, owner.userId ?? '', owner.organizationId ?? '', owner.spaceId ?? ''].join(
-    ':',
-  ),
-  name,
-  membershipId: null,
-  ...owner,
-});
-
-/** One live grant row of a Signet, on a resource of `integrationId`. */
-export const grantRow = (signetId: string, integrationId: string) => ({
+/** One live grant view of a Signet, on a resource of `integrationId`. */
+export const grant = (integrationId: string) => ({
   id: Bun.randomUUIDv7(),
-  signetId,
-  grant: {
-    resourceModel: 'IntegrationResource',
-    integrationResourceId: Bun.randomUUIDv7(),
-    kind: 'service',
-    integrationId,
-    full: true,
-  },
-  selection: null,
+  resourceModel: 'IntegrationResource',
+  integrationResourceId: Bun.randomUUIDv7(),
+  kind: 'service',
+  integrationId,
+  full: true,
 });
 
-/** A trimmed `/me/overview`: the viewer, Tribe's Railway, and one Signet issued to the viewer. */
-export const overview = () => {
-  const personal: OwnerRef = {
-    ownerModel: 'User',
-    userId: viewer,
-    organizationId: null,
-    spaceId: null,
-  };
-  return {
-    dashboard: { viewerUserId: viewer, ownedIntegrationIds: [], sharedCapacities: [] },
-    managedIntegrationIds: [id(1)],
-    owners: [ownerGroup(personal, 'Personal'), ownerGroup(orgOwner(tribe), 'Tribe')],
-    integrationOwners: [ownerGroup(personal, 'Personal'), ownerGroup(orgOwner(tribe), 'Tribe')],
-    integrations: [
-      {
-        id: id(1),
-        name: 'Tribe Railway',
-        provider: 'railway',
-        enabled: true,
-        deletedAt: null,
-        ...orgOwner(tribe),
-      },
-      {
-        id: id(3),
-        name: 'Tribe GitHub',
-        provider: 'githubOrganization',
-        enabled: true,
-        deletedAt: null,
-        ...orgOwner(tribe),
-      },
-      {
-        id: id(5),
-        name: 'Tribe Gmail',
-        provider: 'gmail',
-        enabled: true,
-        deletedAt: null,
-        ...orgOwner(tribe),
-      },
-      {
-        id: id(2),
-        name: 'Old',
-        provider: 'github',
-        enabled: true,
-        deletedAt: new Date().toISOString(),
-        ...orgOwner(tribe),
-      },
-    ],
-    resources: [
-      {
-        id: id(21),
-        integrationId: id(1),
-        name: 'api',
-        kind: 'service',
-        enabled: true,
-        externalId: 'x',
-      },
-      {
-        id: id(22),
-        integrationId: id(1),
-        name: 'old',
-        kind: 'service',
-        enabled: false,
-        externalId: 'y',
-      },
-    ],
-    signets: [
-      {
-        id: id(11),
-        name: 'Railway for Aron',
-        recipientModel: 'User',
-        recipientUserId: viewer,
-        recipientIntegrationId: null,
-        currentRevision: 3,
-        expiresAt: null,
-        closedAt: null,
-        deletedAt: null,
-      },
-      {
-        id: id(14),
-        name: 'GitHub for Aron',
-        recipientModel: 'User',
-        recipientUserId: viewer,
-        recipientIntegrationId: null,
-        currentRevision: 1,
-        expiresAt: null,
-        closedAt: null,
-        deletedAt: null,
-      },
-      {
-        id: id(15),
-        name: 'Gmail for Aron',
-        recipientModel: 'User',
-        recipientUserId: viewer,
-        recipientIntegrationId: null,
-        currentRevision: 1,
-        expiresAt: null,
-        closedAt: null,
-        deletedAt: null,
-      },
-      {
-        id: id(12),
-        name: 'Revoked',
-        recipientModel: 'User',
-        recipientUserId: viewer,
-        recipientIntegrationId: null,
-        currentRevision: 1,
-        expiresAt: null,
-        closedAt: null,
-        deletedAt: new Date().toISOString(),
-      },
-      {
-        id: id(13),
-        name: 'Someone else',
-        recipientModel: 'User',
-        recipientUserId: id(600),
-        recipientIntegrationId: null,
-        currentRevision: 1,
-        expiresAt: null,
-        closedAt: null,
-        deletedAt: null,
-      },
-    ],
-    signetResources: [
-      grantRow(id(11), id(1)),
-      grantRow(id(14), id(3)),
-      grantRow(id(15), id(5)),
-      grantRow(id(12), id(1)),
-      grantRow(id(13), id(1)),
-    ],
-    providers: [
-      { key: 'railway', name: 'Railway' },
-      { key: 'githubOrganization', name: 'GitHub organization', family: 'github' },
-      { key: 'gmail', name: 'Gmail', family: 'google' },
-    ],
-  };
+const receivedSignet = (n: number, name: string, integrationId: string, overrides = {}) => ({
+  id: id(n),
+  name,
+  recipientModel: 'User',
+  recipientUserId: viewer,
+  recipientIntegrationId: null,
+  currentRevision: 1,
+  expiresAt: null,
+  closedAt: null,
+  deletedAt: null,
+  grants: [grant(integrationId)],
+  ...overrides,
+});
+
+const tribeIntegration = (n: number, name: string, provider: string, deletedAt: string | null) => ({
+  id: id(n),
+  name,
+  provider,
+  enabled: true,
+  deletedAt,
+  ...orgOwner(tribe),
+});
+
+/**
+ * The `data` of each Kingdom route KCP reads, by path: the viewer is a member of Tribe, Tribe has
+ * a Railway, a GitHub organization, a Gmail and a deleted integration, and five Signets were issued
+ * to the viewer or someone else.
+ */
+export const kingdomReads = (): Record<string, unknown> => ({
+  '/api/v1/me': {
+    id: viewer,
+    email: 'aron@example.com',
+    organizations: [{ id: tribe, name: 'Tribe' }],
+    spaces: [],
+    organizationUsers: [],
+    spaceUsers: [],
+  },
+  '/api/v1/me/integrations': [],
+  [`/api/v1/organization/${tribe}/integrations`]: [
+    tribeIntegration(1, 'Tribe Railway', 'railway', null),
+    tribeIntegration(3, 'Tribe GitHub', 'githubOrganization', null),
+    tribeIntegration(5, 'Tribe Gmail', 'gmail', null),
+    tribeIntegration(2, 'Old', 'githubOrganization', new Date().toISOString()),
+  ],
+  '/api/v1/me/signets/received': [
+    receivedSignet(11, 'Railway for Aron', id(1), { currentRevision: 3 }),
+    receivedSignet(14, 'GitHub for Aron', id(3)),
+    receivedSignet(15, 'Gmail for Aron', id(5)),
+    receivedSignet(12, 'Revoked', id(1), { deletedAt: new Date().toISOString() }),
+    receivedSignet(13, 'Someone else', id(1), { recipientUserId: id(600) }),
+  ],
+  [`/api/v1/integration/${id(1)}/integrationResources`]: [
+    {
+      id: id(21),
+      integrationId: id(1),
+      name: 'api',
+      kind: 'service',
+      status: 'tracked',
+      externalId: 'x',
+    },
+    {
+      id: id(22),
+      integrationId: id(1),
+      name: 'old',
+      kind: 'service',
+      status: 'untracked',
+      externalId: 'y',
+    },
+  ],
+  [`/api/v1/integration/${id(3)}/integrationResources`]: [],
+  [`/api/v1/integration/${id(5)}/integrationResources`]: [],
+});
+
+const answerOne = (reads: Record<string, unknown>, path: string) =>
+  Object.hasOwn(reads, path)
+    ? { status: 200, body: { data: reads[path] } }
+    : { status: 403, body: { message: 'refused' } };
+
+/**
+ * Answers a Kingdom read from `reads`: a `GET` of a known path, or `POST /batch/execute`, each
+ * subrequest answered the same way. Null for any other request.
+ */
+export const answerKingdomRead = (
+  request: { method: string; path: string; body: unknown },
+  reads: Record<string, unknown>,
+) => {
+  if (request.method === 'GET' && Object.hasOwn(reads, request.path))
+    return Response.json({ data: reads[request.path] });
+  if (request.method !== 'POST' || request.path !== '/api/v1/batch/execute') return null;
+  const { requests } = request.body as { requests: { path: string }[][] };
+  return Response.json({
+    data: {
+      batch: requests.map((round) =>
+        round.map(({ path }) => answerOne(reads, new URL(path, 'http://kingdom').pathname)),
+      ),
+    },
+  });
 };
