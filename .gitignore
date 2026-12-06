@@ -9,3 +9,5 @@ dist/
 
 .worktrees/
 /tmp/*
+/docs/standards/
+/.claude/skills/inixiative-*/
