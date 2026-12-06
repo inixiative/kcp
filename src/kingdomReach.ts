@@ -1,6 +1,12 @@
 import { findProvider } from '@inixiative/integrations/catalog/findProvider';
+import { providerSchema } from '@inixiative/integrations/contracts';
 import { kingdomUrl, SignetHttpError } from '@inixiative/signet';
-import { type OwnerRef, ownerKey, ownerRefSchema } from '@inixiative/signet/contracts';
+import {
+  type OwnerRef,
+  ownerKey,
+  ownerRefSchema,
+  signetGrantSchema,
+} from '@inixiative/signet/contracts';
 import { z } from 'zod';
 import { type ProviderFamily, providerFamilySchema } from './selectors';
 
@@ -37,9 +43,7 @@ const signetSchema = z.object({
   expiresAt: z.coerce.date().nullable(),
   closedAt: z.coerce.date().nullable(),
   deletedAt: z.coerce.date().nullable(),
-  grants: z.array(
-    z.object({ resourceModel: z.string(), integrationId: z.uuid().optional() }).loose(),
-  ),
+  grants: z.array(signetGrantSchema),
 });
 
 const listSchema = <TRow extends z.ZodType>(row: TRow) => z.object({ data: z.array(row) });
@@ -198,15 +202,13 @@ export async function fetchKingdomReach(
   const signetsPath = '/api/v1/me/signets/received';
   const firstPaths = [...owners.map((owner) => owner.integrationsPath), signetsPath];
   const firstAnswers = await batch(firstPaths);
-  const integrations = owners.flatMap(
-    (owner, index) =>
-      listSchema(integrationSchema).parse({
-        data: rowsOrNullWhenRefused(firstAnswers[index], owner.integrationsPath) ?? [],
-      }).data,
+  const ownerRows = owners.map((owner, index) =>
+    rowsOrNullWhenRefused(firstAnswers[index], owner.integrationsPath),
   );
-  const reachedOwners = owners.filter(
-    (owner, index) => rowsOrNullWhenRefused(firstAnswers[index], owner.integrationsPath) !== null,
+  const integrations = ownerRows.flatMap(
+    (rows) => listSchema(integrationSchema).parse({ data: rows ?? [] }).data,
   );
+  const reachedOwners = owners.filter((_owner, index) => ownerRows[index] !== null);
   const signets = listSchema(signetSchema).parse({
     data: rowsOrNullWhenRefused(firstAnswers[owners.length], signetsPath) ?? [],
   }).data;
@@ -251,9 +253,7 @@ export const enrollableSignets = (reach: KingdomReach, now = new Date()) =>
 export const signetIntegrationIds = (signet: ReceivedSignet) => [
   ...new Set(
     signet.grants.flatMap((grant) =>
-      grant.resourceModel === 'IntegrationResource' && grant.integrationId
-        ? [grant.integrationId]
-        : [],
+      grant.resourceModel === 'Project' ? [] : [grant.integrationId],
     ),
   ),
 ];
@@ -264,9 +264,10 @@ export function providerFamilyOfIntegration(
   integrationId: string,
 ): ProviderFamily | null {
   const provider = reach.integrations.find((item) => item.id === integrationId)?.provider;
-  if (!provider) return null;
+  const knownProvider = providerSchema.safeParse(provider);
+  if (!knownProvider.success) return null;
   const parsed = providerFamilySchema.safeParse(
-    findProvider(provider as Parameters<typeof findProvider>[0])?.integrationFamily ?? provider,
+    findProvider(knownProvider.data)?.integrationFamily ?? knownProvider.data,
   );
   return parsed.success ? parsed.data : null;
 }
