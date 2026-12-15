@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
+import { providerSchema } from '@inixiative/integrations/contracts';
 import {
   awaitSignet,
   defaultInstallationName,
@@ -27,7 +28,6 @@ import {
 } from '@inixiative/signet';
 import {
   type InstallationKind,
-  installationKindSchema,
   type OwnerRef,
   ownerKey,
   ownerRefSchema,
@@ -46,11 +46,9 @@ import type { ProviderFamily } from './selectors';
 /** The installation kind a KCP pairs as. Kingdom and `@inixiative/signet` don't declare it yet. */
 export const kcpInstallationKind = 'kcp';
 
-/** `kcp` as an installation kind, once `@inixiative/signet` declares it; null until then. */
-export const supportedInstallationKind = (): InstallationKind | null => {
-  const parsed = installationKindSchema.safeParse(kcpInstallationKind);
-  return parsed.success ? parsed.data : null;
-};
+/** `kcp` as an installation kind, once Kingdom's catalog declares it; null until then. */
+export const supportedInstallationKind = (): InstallationKind | null =>
+  providerSchema.safeParse(kcpInstallationKind).success ? kcpInstallationKind : null;
 
 const installationName = (name: string | undefined) => name ?? defaultInstallationName('KCP');
 

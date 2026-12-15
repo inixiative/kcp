@@ -1,4 +1,3 @@
-import type { DeclaredOperation, OperationInput } from '@inixiative/signet/contracts';
 import type { ProviderFamily } from './selectors';
 
 /** A resource of the resolved integration a parser may name, as `access/describe` reports it. */
@@ -6,8 +5,10 @@ export type OperationResource = { id: string; name: string; kind: string };
 
 /** A command parsed into one declared operation's typed input; Kingdom never sees the argv. */
 export type ParsedOperation = {
-  [O in DeclaredOperation]: { operation: O; resourceId: string; input: OperationInput<O> };
-}[DeclaredOperation];
+  operation: string;
+  resourceId: string;
+  input: Record<string, unknown>;
+};
 
 /** A command that doesn't parse into any operation's input: nothing to grant, so nothing is sent. */
 export type RefusedOperation = { refused: string };

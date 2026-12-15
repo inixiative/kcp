@@ -32,8 +32,8 @@
   ],
   "license": "MIT",
   "dependencies": {
-    "@inixiative/integrations": "^0.6.0",
-    "@inixiative/signet": "^0.35.0",
+    "@inixiative/integrations": "^0.7.0",
+    "@inixiative/signet": "^0.37.0",
     "zod": "^4.3.6"
   },
   "devDependencies": {
