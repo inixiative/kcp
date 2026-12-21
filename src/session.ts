@@ -3,6 +3,7 @@ import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { providerSchema } from '@inixiative/integrations/contracts';
 import {
+  authorizingServerOrigin,
   awaitSignet,
   defaultInstallationName,
   type HolderView,
@@ -13,7 +14,6 @@ import {
   installationDirectory,
   installationPaths,
   installationSignets,
-  kingdomUrl,
   pairInstallation,
   privateDirectory,
   readPrivateJson,
@@ -96,7 +96,7 @@ export async function pairKcp(input: {
     throw Error(
       `Kingdom can't pair a KCP yet: the '${kcpInstallationKind}' installation kind isn't declared (@inixiative/signet and Kingdom). Log in with --token or --signet instead.`,
     );
-  const url = kingdomUrl(input.url);
+  const url = authorizingServerOrigin(input.url);
   await privateDirectory(input.home);
   const name = installationName(input.name);
   const paired = await pairInstallation({
@@ -165,7 +165,7 @@ export async function loginWithToken(input: {
   onReview?: (review: { reviewCode: string; expiresAt: string }) => void;
   signal?: AbortSignal;
 }) {
-  const url = kingdomUrl(input.url);
+  const url = authorizingServerOrigin(input.url);
   await privateDirectory(input.home);
   const { keyFile, directory } = await installationDirectory(input.home, url);
   const reach = await fetchKingdomReach(url, input.apiToken);
@@ -290,7 +290,7 @@ export async function loginWithSignet(input: {
       );
     await heldSignetFile(input.home, input.url, input.signet);
     await saveKingdomUrl(input.home, input.url);
-    return { url: kingdomUrl(input.url), signetIds: [input.signet] };
+    return { url: authorizingServerOrigin(input.url), signetIds: [input.signet] };
   }
   const credential = signetCredentialSchema.parse(await readPrivateJson(input.signet));
   if (!existsSync(credential.keyFile))
@@ -310,7 +310,7 @@ export async function loginWithSignet(input: {
  * withdrawal Kingdom refused is reported, and the local files go regardless.
  */
 export async function logout(home: string, url: string) {
-  const origin = kingdomUrl(url);
+  const origin = authorizingServerOrigin(url);
   const { directory } = installationPaths(home, origin);
   const held = await heldCredentials(directory);
   const paired = await pairedInstallation(home, origin);
@@ -351,7 +351,7 @@ export type HeldStatus = {
 
 /** `kcp status`: the paired installation, and each held Signet as Kingdom describes it now. */
 export async function status(home: string, url: string, holders = new SignetHolders()) {
-  const origin = kingdomUrl(url);
+  const origin = authorizingServerOrigin(url);
   const { directory } = installationPaths(home, origin);
   const paired = await pairedInstallation(home, origin);
   const holdError = await holdGrantedSignets(home, origin).then(

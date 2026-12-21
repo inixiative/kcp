@@ -1,6 +1,6 @@
 import { findProvider } from '@inixiative/integrations/catalog/findProvider';
 import { providerSchema } from '@inixiative/integrations/contracts';
-import { kingdomUrl, SignetHttpError } from '@inixiative/signet';
+import { authorizingServerOrigin, SignetHttpError } from '@inixiative/signet';
 import {
   type OwnerRef,
   ownerKey,
@@ -156,7 +156,7 @@ export async function fetchKingdomReach(
   apiToken: string,
   transport: typeof fetch = fetch,
 ): Promise<KingdomReach> {
-  const base = kingdomUrl(url);
+  const base = authorizingServerOrigin(url);
   const headers = { authorization: `Bearer ${apiToken}`, accept: 'application/json' };
   const send = async (path: string, init: RequestInit = {}) => {
     const response = await transport(`${base}${path}`, {
