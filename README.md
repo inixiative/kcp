@@ -1,16 +1,176 @@
 # @inixiative/kcp
 
-> Part of [inixiative](https://www.inixiative.com), technology for cooperation. See [all the projects](https://github.com/inixiative).
+> One of the [inixiative](https://www.inixiative.com) building blocks. Stop rediscovering what you need to build. See [all the projects](https://github.com/inixiative).
 
-KCP, the Kingdom CLI Proxy: run your provider CLIs through Kingdom with no credentials on your machine. Kingdom runs the command and streams the output back. **In progress:** the client (`kcp login`, `status`, `map`) is built; no operations are declared yet and Kingdom's runner is not built, so commands do not run end to end.
+**The Kingdom CLI proxy: sign in to Kingdom once, hold scoped Signet credentials locally, and, once provider operations are declared, run provider CLI commands (`railway`, `gh`, `vercel`, `infisical`) as typed operations executed on Kingdom instead of storing provider secrets on your machine.**
 
-Agents kept stalling on expired CLI logins (Railway, Infisical) and on a plaintext Kingdom token in a dotfile. By design, you sign in to Kingdom once, and a command such as `railway logs` or `gh pr list` becomes a Signet `execute` call. Kingdom holds each integration's long-lived credential, runs the real CLI on its runner, and streams the output back. The credential never reaches the machine, and Kingdom never receives a raw argument list: KCP parses the command into a declared operation's typed input, and a command that parses into no operation has nothing to grant, so it is never sent.
+Long-lived provider credentials never reach your machine, and Kingdom never receives raw `argv`. MIT licensed.
 
-The design is Kingdom's `docs/OPERATOR-ACCESS.md`. KCP is the thin client in it, built on [`@inixiative/signet`](https://github.com/inixiative/signet), which holds the one implementation of keys, DPoP proofs, pairing and private files.
+- **Kingdom:** the hosted service that holds provider credentials and runs authorized operations on your behalf.
+- **Integration:** a connected provider account (such as a Railway or GitHub account) registered in Kingdom under an owner.
+- **Owner:** the user, organization, space, or membership (`OrganizationUser`, `SpaceUser`) that owns an integration.
+- **Signet:** a scoped, revocable grant (from [`@inixiative/signet`](https://github.com/inixiative/signet)) naming which operations on which integration resources this machine may run.
+- **Operation parser:** per-CLI code that turns arguments (such as `railway logs ...`) into a typed Kingdom operation and resource ID.
 
-## Commands
+In `v0.3.1`, `kcp railway ...`, `kcp gh ...`, `kcp vercel ...`, and `kcp infisical ...` stop on this machine before any network call because no operation parsers ship yet (see [Architecture and limits](#architecture-and-limits)).
 
+[Quick start](#quick-start) | [Authentication](#authentication-and-signet-enrollment) | [Selectors and routing](#selectors-and-routing) | [Command reference](#command-reference) | [TypeScript API](#typescript-api)
+
+## Quick start
+
+`@inixiative/kcp` requires [Bun](https://bun.sh) (`>= 1.4.4`).
+
+```sh
+bun add --global @inixiative/kcp
+# or as a library dependency
+bun add @inixiative/kcp
 ```
+
+For the steps below, an integration owner must already have issued you a Signet in Kingdom (or see `--request` under [Login modes](#login-modes)), and you need a Kingdom API token issued for your user in Kingdom (format `<environment>_<model>_<48 hex chars>`, where `<environment>` is the deployment such as `test` or `prod` and `<model>` is `user` for a user token). Enroll your Signets, inspect reachable owners and integrations, check held status, and clear local state when done:
+
+```sh
+# 1. Enroll Signets issued to you on railway, github, vercel, or infisical (prompts [y/N])
+#    --token env reads KINGDOM_TOKEN; --token - reads stdin.
+export KINGDOM_TOKEN="<your-kingdom-api-token>"
+kcp login --token env
+
+# 2. List reachable owners, integration IDs, and held Signets ([held ...])
+kcp map --token env
+
+# 3. Check held Signets against Kingdom (exits 0 when logged in, 1 otherwise)
+kcp status
+
+# 4. Remove this machine's key and Signets for the active Kingdom host
+kcp logout
+```
+
+## Authentication and Signet enrollment
+
+`--token` logins create a device keypair (`<host>/installation-key.json`) and one file per enrolled Signet (`<host>/signet-<signetId>.json`) under `KCP_HOME` (default `~/.kcp`), partitioned into one subdirectory per Kingdom host with `0700` directory and `0600` file permissions. `<KCP_HOME>/settings.json` records the last logged-in Kingdom URL. `--url URL` sets the Kingdom API origin for `login`, `logout`, `status`, and `map`; when omitted, KCP falls back in order to `KINGDOM_URL`, the URL saved in `<KCP_HOME>/settings.json`, and `https://api.kingdom.inixiative.com`.
+
+### Login modes
+
+`--name NAME` labels the enrollment, Signet request, or paired installation in Kingdom (default `KCP on <hostname>`).
+
+**`kcp login --token -|env [--yes] [--name NAME] [--url URL]`** authenticates as the user who owns the Kingdom API token. KCP selects active Signets issued directly to your user on `railway`, `github`, `vercel`, or `infisical` integrations that are not already held locally, lists them on stderr, and asks before enrolling:
+
+```text
+Signets issued to you that KCP would enroll on this machine:
+  Acme Railway logs  --signet 01a196f0-a68e-7d81-a8cd-000000000011  (railway 01a196f0-a68e-7d81-a8cd-000000000001)
+Enroll these 1? [y/N]
+```
+
+Pass `--yes` to skip the prompt when non-interactive or when `--token -` consumed stdin.
+
+- **`kcp login --token -|env --request -i INTEGRATION_ID --operation OP [--operation OP...] [--name NAME] [--url URL]`:** Requests a new ongoing Signet covering every resource Kingdom currently tracks on `INTEGRATION_ID` (`-i` or `--integration`) for the named `--operation` keys, prints the review code to stderr, waits for the owner to approve, and saves the collected credential.
+- **`kcp login [--url URL] [--name NAME] [--organization SLUG|ID] [--no-open]`:** Browser pairing that registers this machine as a KCP installation (writing `<host>/installation.json`). On macOS it opens the approval URL unless `--no-open` is passed; `--organization` pre-selects an organization owner. Until `kcp` is a declared provider in [`@inixiative/integrations`](https://github.com/inixiative/integrations) and Kingdom, this command exits with an error directing you to `--token` or `--signet`.
+- **`kcp login --signet FILE` / `kcp login --signet SIGNET_ID [--token -|env] [--name NAME] [--url URL]`:** Given a file path (an owned `0600` regular JSON file), validates the credential, checks that the private key file named by its `keyFile` field exists on disk, copies the credential into `<KCP_HOME>/<host>/signet-<signetId>.json` (where `<host>` is taken from the file's top-level `url` field; `--url` and `--name` have no effect for a file) without moving `keyFile`, and saves that `url` to `<KCP_HOME>/settings.json`. Given a Signet UUID with `--token -|env`, enrolls that single Signet as the API token's user without a confirmation prompt. Given a Signet UUID without `--token`, enrollment ignores `--name` and requires a paired KCP installation, so it cannot succeed in `v0.3.1` until browser pairing is supported.
+
+### Token handling rules
+
+`--token` accepts only `-` (read from stdin) or `env` (read `KINGDOM_TOKEN`). Passing a literal token string on the command line is rejected before any network call so secrets never enter shell history or process lists. `KINGDOM_TOKEN` is ignored unless `--token env` is explicitly passed; passing `--token env` to `logout` or `status` only checks that `KINGDOM_TOKEN` is non-empty, and neither command sends it. API tokens authorize only Kingdom's own user routes (`kcp login`, `kcp map`), are never written to disk, and never reach an integration.
+
+### Inspecting state and logging out
+
+**`kcp status [--url URL]`** syncs any newly granted installation Signets first for a paired installation (recording any failure in an optional `syncError` string), then asks Kingdom to describe each held Signet (its operations and the resources they reach). It prints JSON to stdout and exits `0` when `loggedIn` is `true` (at least one Signet held or a pairing exists), or `1` otherwise:
+
+```json
+{
+  "url": "https://api.kingdom.inixiative.com",
+  "loggedIn": true,
+  "installation": null,
+  "pairingSupported": false,
+  "signets": [
+    {
+      "signetId": "01a196f0-a68e-7d81-a8cd-000000000011",
+      "integrations": [{ "integrationId": "01a196f0-a68e-7d81-a8cd-000000000001", "provider": "railway" }],
+      "owner": { "ownerModel": "Organization", "userId": null, "organizationId": "01a196f0-a68e-7d81-a8cd-000000000100", "spaceId": null },
+      "status": "described",
+      "renewalExpiresAt": "2027-06-01T00:00:00.000Z"
+    }
+  ]
+}
+```
+
+Per-Signet `status` is `described`, `revoked`, or `unavailable`; `renewalExpiresAt` is when the Signet's stored renewal credential expires; `installation` holds `{ integrationId, signetId, owner }` when paired, or `null`; `pairingSupported` is `true` once `kcp` is a declared provider in `@inixiative/integrations` (`false` in `v0.3.1`).
+
+**`kcp map [--json] --token -|env [--url URL]`** reads every owner you belong to and each owner's integrations and resources in batched Kingdom requests. Owners returning `403` or `404` are omitted. Any integration reached by a held Signet that does not appear in your owner lists appears under `Shared with you` (`owner: null`), listing its held Signet IDs. Default output is compact text (`--json` prints the same owner-to-integration array as JSON):
+
+```text
+Personal  User:01a196f0-a68e-7d81-a8cd-000000000200::
+  (no integrations)
+Acme (yours)  OrganizationUser:01a196f0-a68e-7d81-a8cd-000000000200:01a196f0-a68e-7d81-a8cd-000000000100:
+  (no integrations)
+Acme  Organization::01a196f0-a68e-7d81-a8cd-000000000100:
+  railway  Acme Railway  -i 01a196f0-a68e-7d81-a8cd-000000000001  [held 01a196f0-a68e-7d81-a8cd-000000000011]
+```
+
+Each owner line ends with its key, `<ownerModel>:<userId>:<organizationId>:<spaceId>`, with unused slots left empty (the `Shared with you` line ends with `shared`). Copy the `-i <id>` from an integration line into a proxied command.
+
+**`kcp logout [--url URL]`** withdraws any open pairing registration in Kingdom, deletes `<KCP_HOME>/<host>/` (keypair, `installation.json`, and all held Signet files), prints the removal summary JSON to stdout, and prints on stderr the Signet IDs (and paired KCP integration ID, if any) that the owner should revoke in Kingdom. It exits `1` if Kingdom refused the withdrawal, `0` otherwise.
+
+## Selectors and routing
+
+Selector flags appear before the proxied CLI binary; everything after the binary passes through unchanged as that CLI's arguments. Until operation parsers ship, the routing precedence below is not reached from the CLI.
+
+| Binary | Provider family |
+| --- | --- |
+| `railway` | `railway` |
+| `gh` | `github` |
+| `vercel` | `vercel` |
+| `infisical` | `infisical` |
+
+`git` is refused because git commands read the local working tree and belong in a local credential helper, not remote execution (not built yet). Any other binary is refused before any network call.
+
+### Selector flags
+
+| Flag combination | Target selected |
+| --- | --- |
+| `-i <UUID>` | Exact integration (`integrationId`). |
+| `-o <UUID>` | Organization owner (`Organization`). |
+| `-s <UUID>` | Space owner (`Space`); add `-o <ORG>` to pin its organization. |
+| `-u <UUID>` | User owner (`User`). |
+| `-o <ORG> -u <USER>` | Organization membership (`OrganizationUser`). |
+| `-s <SPACE> -u <USER>` | Space membership (`SpaceUser`); add `-o <ORG>` to pin its organization. |
+| `--signet <UUID>` | Exact held Signet (`--signet=<UUID>` also accepted). |
+
+Every selector value must be a valid UUID. Passing the same selector flag twice with different IDs, passing an unknown `-*` flag before the binary, or passing `--token` as a selector fails before any network call. `--url` is a session-command flag (`login`, `logout`, `status`, `map`), not a proxied-command selector (see [Authentication and Signet enrollment](#authentication-and-signet-enrollment) for URL fallback order).
+
+### Repository mapping (`.foundry/kcp.json`)
+
+Commit `.foundry/kcp.json` in a git repository to set per-provider defaults for teammates and agents:
+
+```json
+{
+  "providers": {
+    "railway": { "organizationId": "01a196f0-a68e-7d81-a8cd-000000000100" },
+    "github": { "integrationId": "01a196f0-a68e-7d81-a8cd-000000000003" }
+  }
+}
+```
+
+- `providers`: map from provider family (`railway`, `github`, `vercel`, `infisical`) to a route object with at least one UUID key among `integrationId`, `organizationId`, `spaceId`, and `userId`. Unknown keys, unknown provider names, empty route objects, and non-UUID strings fail validation.
+- Lookup boundary: walks upward from `cwd` to the first directory containing `.git`, returning the nearest `.foundry/kcp.json` inside that repository. Outside a git repo, or if the walk reaches `$HOME` or the filesystem root without finding `.git`, it returns `null` and reads nothing.
+
+### Routing precedence
+
+KCP resolves a proxied command against the integrations reachable by this machine's held Signets (a Signet spanning multiple integrations counts once per integration) in five steps:
+
+1. **`--signet`:** Must be held locally, match `-i` when given, and reach the CLI's provider family. If that Signet spans multiple integrations of the same family without `-i`, KCP stops and lists each `-i <id>` candidate.
+2. **`-i`:** Selects that integration if its provider matches the CLI family; if no Signet is held on it, KCP tells you to ask the integration's owner to grant this machine a Signet.
+3. **Owner flags (`-o`, `-s`, `-u`):** Matches integrations of the CLI's family whose known owner matches the flags. One integration resolves; multiple list each `-i <id>`; zero tell you to ask the owner for a Signet.
+4. **Repository mapping (`.foundry/kcp.json`):** Applied only when no selector flags were supplied.
+5. **Single matching integration:** When no flags and no project mapping apply, resolves if exactly one integration of the CLI's family is reachable; multiple list each `-i <id>`; zero tell you to ask the owner for a Signet.
+
+Contradictory selectors are always refused rather than silently overridden: passing owner flags beside `--signet` or `-i` fails if the owner disagrees or if this machine does not know the chosen target's owner.
+
+Multiple Signets held on the same integration count as one integration match. Once routing picks the integration and an operation parser produces the typed operation and target resource, KCP picks the Signet to run through: if only one Signet is held on that integration, KCP uses it and lets Kingdom authorize; if several are held, KCP picks the first (in sorted Signet ID order) whose described grants cover that operation and resource, or stops and lists each `--signet <id>` if none does.
+
+## Command reference
+
+Full CLI command synopsis (from `kcp --help`):
+
+```text
 kcp login [--url URL] [--name NAME] [--organization SLUG|ID] [--no-open]
 kcp login --token -|env [--signet SIGNET_ID | --yes] [--url URL]
 kcp login --token -|env --request -i INTEGRATION_ID --operation OP [--operation OP…]
@@ -20,108 +180,121 @@ kcp status [--url URL]
 kcp map [--json] --token -|env [--url URL]
 
 kcp [selectors] <railway|gh|vercel|infisical> <args…>
+  -i INTEGRATION_ID   -o ORGANIZATION_ID   -s SPACE_ID   -u USER_ID
+  -o ORG -u USER      organization membership
+  -s SPACE -u USER    space membership
+  --signet SIGNET_ID  that exact grant
 ```
 
-Every login ends the same way: a device key plus one credential file per Signet, private (0700 directory, 0600 files) under `KCP_HOME` (default `~/.kcp`), one directory per Kingdom host. The layout is `@inixiative/signet`'s installation layout (`<host>/installation-key.json`, `<host>/signet-<id>.json`), so a Foundry or Archive reads it the same way.
+Running `kcp` with no arguments prints the usage text and exits `1`; `kcp help`, `kcp --help`, and `kcp -h` exit `0`.
 
-- **`kcp login`** pairs this machine as a KCP installation (`pairInstallation`). A person approves it in Kingdom as an owner, and Kingdom creates that owner's KCP integration. The owner then grants the integration Signets on Railway, GitHub and the rest; KCP enrolls each grant (`holdInstallationSignets`) at login, on `status` and before each command.
-- **`kcp login --token`** acts as the person a Kingdom API token belongs to. With `--signet <id>` it enrolls this key on that one Signet. Without, it lists the Signets issued to the person (`GET /me/signets/received`) on integrations whose provider family KCP serves (by `integrationFamily` in the `@inixiative/integrations` catalog), the provider read from the integration list or, for an integration you cannot list, from the grant itself (signet 0.31) and not held here yet, and enrolls them only once confirmed: a prompt when a person can answer, `--yes` otherwise. Enrollment goes through `@inixiative/signet`'s `holdPersonSignets`, under the same per-directory hold lock as installation syncs, so two logins (or a login and a sync) never enroll over each other. With `--request -i … --operation …` it asks for a Signet on that integration's resources instead (`requestSignet`) and waits for the owner (`awaitSignet`).
-- **The token never goes on the command line.** `--token -` reads it from stdin; `--token env` reads `KINGDOM_TOKEN`, which is read only when `--token env` asks for it. Any other value is refused, because an argument lands in shell history and the process list. The token is used for the call and never stored. A Kingdom API token is for Kingdom's own API (`login`, `map`); it never reaches an integration.
-- **`kcp login --signet <file>`** copies an existing credential file in; its key stays where it is. **`--signet <id>`** enrolls that Signet through the paired installation (`enrollInstallationSignet`), or as its person with `--token`.
-- **`kcp logout`** withdraws an open pairing and deletes this machine's key and Signets for that Kingdom. Revoking stays with Kingdom, so it prints the Signet ids (and the KCP integration, if paired) the owner should revoke there. A withdrawal Kingdom refused is reported, and the command exits 1.
-- **`kcp status`** shows the pairing and each held Signet as Kingdom describes it now (`described`, `revoked` or `unavailable`), with its integration, provider and owner.
-- **`kcp map`** prints every owner you can reach and their integrations, with ids to pass to `-i`, and marks the Signets this machine holds. `--json` prints the structure. It reads Kingdom's ordinary routes as you: `GET /me` for your memberships, then one `POST /batch/execute` of every owner's integration list (`/me/integrations`, `/organization/:id/integrations`, `/space/:id/integrations`, `/organizationUser/:id/integrations`, `/spaceUser/:id/integrations`) with `/me/signets/received`, then one batch of each not-deleted integration's `/integration/:id/integrationResources`. An owner whose list Kingdom refuses is left out. A held Signet on an integration none of your owner lists show (its owner is someone you share no organization or space with) is listed under **Shared with you**, named by the provider its grant carries.
+## TypeScript API
 
-The Kingdom is `--url`, else `KINGDOM_URL`, else the one the last login used, else `https://api.kingdom.inixiative.com`.
+`@inixiative/kcp` exports its session, reach, selector, project-mapping, routing, execution, and secret-redaction helpers from its root entrypoint (`.` -> `src/index.ts`).
 
-## Selectors
+The example below parses an Acme Railway invocation with `parseCommand`, routes it across two held Signets on Acme's Railway integration with `resolveRoute` (which returns `resolved`, `ask`, `ambiguous`, or `error`), selects the Signet that grants a hand-written example operation with `chooseSignet`, and scrubs a secret with `redactSecrets`:
 
-Selectors come before the CLI; everything after the CLI's name is its own.
+```ts
+import { chooseSignet, parseCommand, redactSecrets, resolveRoute, type Reachable, type SignetGrants } from '@inixiative/kcp';
 
-| Flags | Means |
-|---|---|
-| `-i <integrationId>` | that integration |
-| `-o <organizationId>` | the organization |
-| `-s <spaceId>` | the space |
-| `-u <userId>` | the user |
-| `-o <org> -u <user>` | the organization membership (OrganizationUser) |
-| `-s <space> -u <user>` | the space membership (SpaceUser); `-o` may say which organization |
-| `--signet <signetId>` | that exact grant |
+const acmeOrgId = '01a196f0-a68e-7d81-a8cd-000000000100';
+const railwayIntegrationId = '01a196f0-a68e-7d81-a8cd-000000000001';
+const apiServiceId = '01a196f0-a68e-7d81-a8cd-000000000021';
+const readSignetId = '01a196f0-a68e-7d81-a8cd-000000000011';
+const statusSignetId = '01a196f0-a68e-7d81-a8cd-000000000012';
 
-Every id is a UUID. A flag repeated with a different id and an unknown flag before the CLI are errors. `--token` is not a selector: a Token never reaches an integration's resources, so it is refused here with a pointer to `--signet`. Binaries map to provider families: `railway` → railway, `gh` → github, `vercel` → vercel, `infisical` → infisical. Anything else is refused.
+const acmeOwner = {
+  ownerModel: 'Organization' as const,
+  userId: null,
+  organizationId: acmeOrgId,
+  spaceId: null,
+};
 
-`git` is refused too, with its own message. `git push` and `git fetch` read the working tree, so they run on this machine with a short-lived credential from KCP's git credential helper (OPERATOR-ACCESS §4), never as a Kingdom `execute`. The helper isn't built yet.
+// Each held Signet entry carries integration reachability plus its described grants
+const held: (Reachable & SignetGrants)[] = [
+  {
+    integrationId: railwayIntegrationId,
+    provider: 'railway',
+    owner: acmeOwner,
+    signetId: readSignetId,
+    grants: [{ operation: 'logs.read', resourceIds: [apiServiceId] }],
+  },
+  {
+    integrationId: railwayIntegrationId,
+    provider: 'railway',
+    owner: acmeOwner,
+    signetId: statusSignetId,
+    grants: [{ operation: 'status.read', resourceIds: [apiServiceId] }],
+  },
+];
 
-## Routing
+// 1. Parse selectors and split off the CLI arguments untouched
+const cmd = parseCommand(['-o', acmeOrgId, 'railway', 'logs', '--service', 'api']);
+// { selection: { owner: { ownerModel: 'Organization', organizationId: acmeOrgId } },
+//   binary: 'railway', family: 'railway', args: ['logs', '--service', 'api'] }
 
-`resolveRoute` is a pure function over what this machine can reach (each held Signet, as `access/describe` reports it). A Signet has no integration of its own: each described resource names its integration and provider, so a Signet reaching several integrations is one reachable entry per integration. It follows OPERATOR-ACCESS §5:
+// 2. Resolve to one integration and its sorted held Signet IDs
+const route = resolveRoute({
+  family: cmd.family,
+  selection: cmd.selection,
+  reachable: held,
+});
+// { status: 'resolved', via: 'owner', integrationId: railwayIntegrationId,
+//   signetIds: [readSignetId, statusSignetId] }
+// `via` names the precedence step that resolved the route: 'signet' | 'integration' | 'owner' | 'project' | 'single'
 
-1. `--signet` wins. It must be held here and reach an integration of the CLI's provider (and `-i`'s integration, if both are given). When it reaches several integrations of that provider, the route is `ambiguous`, listing each `-i`.
-2. `-i` next.
-3. The owner flags: the owner's one integration of that provider.
-4. With no flags, the repo's `.foundry/kcp.json`.
-5. The one matching integration.
-6. Nothing resolves: an `ask` result telling the agent to have the owner grant a Signet. Several integrations matching is `ambiguous`, listing each `-i`.
-
-Flags that contradict each other are refused, never overridden: owner flags beside `--signet` or `-i` must name the owner of that Signet or integration, and when this machine doesn't know that owner, the pair is refused as uncheckable.
-
-Matches are grouped by integration, so two Signets held on one integration are one match. Routing ends at an integration and every Signet held on it; KCP then parses the command and `chooseSignet` picks the Signet that grants the parsed operation on the parsed resource. The only held Signet is used whatever it grants (Kingdom judges); several held and none granting it is `ambiguous`, listing each `--signet`.
-
-When the owner holds several credentials on the chosen integration, Kingdom's pool picks; that is Kingdom's side (§5.5).
-
-### `.foundry/kcp.json`
-
-Committed in the repo, found from the working directory up to the repo root (the first directory with `.git`). Outside a repo there is none: a walk that reaches `$HOME` or the filesystem root without finding `.git` reads nothing, and it never goes above `$HOME`. Each provider maps to the same ids the flags take: an integration, or an owner whose one integration of that provider is used.
-
-```json
-{
-  "providers": {
-    "railway": { "organizationId": "01a196f0-a68e-7d81-a8cd-fc92e07fb9bf" },
-    "github": { "integrationId": "…" }
-  }
+// 3. Pick the Signet covering a hand-written example operation for illustration
+if (route.status === 'resolved') {
+  const candidates = route.signetIds.flatMap((id) =>
+    held.filter((entry) => entry.signetId === id && entry.integrationId === route.integrationId),
+  );
+  const pick = chooseSignet(candidates, { operation: 'logs.read', resourceId: apiServiceId }, cmd.family);
+  // { status: 'chosen', signet: { ..., signetId: readSignetId } }
+  console.log(pick.status === 'chosen' ? pick.signet.signetId : pick.reason);
 }
+
+// 4. Scrub Kingdom tokens, Signet renewal credentials, and API tokens from stderr text
+const safe = redactSecrets(`failed with token signet_renew_${'a'.repeat(24)}`);
+// "failed with token signet_renew_REDACTED"
 ```
 
-## Running a command
+All value exports from `@inixiative/kcp`:
 
-`kcp <selectors> <cli> <args…>` first looks up the provider's operation parser (`operationParsers`); with none, it stops there, before any call to Kingdom. Otherwise it routes to an integration, and the parser turns argv into `{ operation, resourceId, input }`, typed by the operation `@inixiative/signet` declares (`DeclaredOperation`, `OperationInput`), or refuses and says why. KCP picks the held Signet that grants it and calls `SignetClient.execute` with that typed input. No parser exists yet, so every command ends with `No operations are declared for <provider> yet`, and nothing is sent.
+| Area | Exports |
+| --- | --- |
+| Kingdom URL & home | `HOSTED_KINGDOM_URL`, `kcpHome`, `savedKingdomUrl`, `saveKingdomUrl`, `defaultKingdomUrl` |
+| Session lifecycle | `pairKcp`, `loginWithToken`, `loginWithSignet`, `logout`, `status`, `pairedInstallation`, `holdGrantedSignets`, `kcpInstallationKind`, `supportedInstallationKind`, `pairedInstallationSchema` |
+| Kingdom reach & map | `fetchKingdomReach`, `enrollableSignets`, `signetIntegrationIds`, `providerFamilyOfIntegration`, `kingdomMap`, `formatMap` |
+| Selectors & owners | `parseCommand`, `selectionFromIds`, `ownerFromIds`, `ownerMatches`, `providerFamilyOf`, `providerFamilySchema`, `gitRefusal`, `SelectorError` |
+| Routing | `resolveRoute`, `chooseSignet` |
+| Project config | `findProjectFile`, `readProject`, `projectSelections`, `kcpProjectSchema`, `projectRouteSchema`, `projectFileName` |
+| Execution & parsers | `runCommand`, `heldReach`, `operationParsers`, `isRefused`, `routeMessage`, `RouteError`, `NoOperationsError` |
+| Secret redaction | `redactSecrets` (scrubs `kingdom_*`, `signet_renew_*`, and `<environment>_<model>_<48 hex>` API tokens) |
 
-## Built and pending
+## Environment variables
 
-Built (v0): the three logins, `logout`, `status`, `map`, selector parsing, routing, `.foundry/kcp.json`, the parser registry and the execute path behind it.
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `KCP_HOME` | `~/.kcp` | Private root directory for `settings.json`, per-host keys, and held Signet credentials. |
+| `KINGDOM_URL` | (unset) | Kingdom API origin when `--url` is not passed (see [Authentication and Signet enrollment](#authentication-and-signet-enrollment) for fallback order). |
+| `KINGDOM_TOKEN` | (unset) | Kingdom API token, read only when `--token env` is passed. |
 
-Waiting on Kingdom and `@inixiative/signet`:
+## Architecture and limits
 
-- **The `kcp` installation kind.** Browser pairing needs `kcp` in signet's `installationKindSchema`, Kingdom's `InstallationKind` and `Provider` enums, and its catalog. None of the existing kinds fits: pairing as `foundry` creates a Foundry integration (no resource at pairing; it hosts one `conversation` resource per shared thread), `oracle` would show as an Oracle, and `archive` requires a `sourceId`. Until then `kcp login` says so and points to `--token` and `--signet`; once signet declares the kind, it works with no KCP change.
-- **CLI operations** (§9, §11 step 1): resource kinds and operation input schemas for Railway, GitHub, Vercel and Infisical in signet's contracts, then one parser each here.
-- **The runner** and its delivery value (§6), and **output streaming** over the Signet socket. Until then `execute` returns the result whole.
-- **`kcp map` through a Signet.** The routes it reads are user routes (JWT or API token), so `kcp map` needs `--token`. Routing doesn't: it reads the held Signets through `access/describe`.
-- **`credential.release`** for the git credential helper and local commands (§4), then `kcp shims install` and `kcp hook claude|codex`. Until the helper exists, `kcp git …` is refused.
+`@inixiative/kcp` composes two inixiative libraries (plus `zod` for schema validation): [`@inixiative/integrations`](https://github.com/inixiative/integrations) maps Kingdom provider names (such as `githubOrganization`) to KCP's four CLI families (`railway`, `github`, `vercel`, `infisical`), and [`@inixiative/signet`](https://github.com/inixiative/signet) provides device keypairs, private credential files, and operation execution (`SignetClient.execute`).
 
-## Moving from Foundry
+- **Empty `operationParsers` in `v0.3.1`:** No Railway, GitHub, Vercel, or Infisical CLI operation contracts ship yet in `@inixiative/signet`, so `runCommand` throws `NoOperationsError` locally before any network call.
+- **One result per command:** `SignetClient.execute` returns an executed operation's result as one JSON value after it finishes; output is not streamed.
 
-The generic installation helpers notDeletedIntegrations in `@inixiative/signet` (0.8.0), so KCP, Foundry, Archive and Oracle share one implementation; KCP imports them. Foundry (`packages/foundry/src/providers/`) can import them in place of its own. Their signatures take a root directory where Foundry's took its config directory (Foundry passes `kingdomInstallationRoot(configDir)`).
+## Footprint and development
 
-| Foundry | Now | Signature difference |
-|---|---|---|
-| `kingdom-installation-connection.ts` `kingdomInstallationPaths(configDir, url)` | signet `installationPaths(root, url)` | root, not config dir |
-| `kingdom-installation-connection.ts` `listedSignets(configDir, urls)` | signet `listedSignets(root, urls)` | root, not config dir |
-| `kingdom-installation-connection.ts` `heldSignetFile(configDir, url, signetId)` | signet `heldSignetFile(root, url, signetId)` | root, not config dir; error text says "installation", not "Foundry" |
-| `kingdom-pairing.ts` `privateDirectory(configDir)` | signet `privateDirectory(path)` | error names the path |
-| `kingdom-cli.ts` `defaultInstallationName()` | signet `defaultInstallationName(product)` | product name is a parameter: `defaultInstallationName('Foundry')` |
-| `kingdom-client.ts` `ownerKey`, `ownerKeySchema` | signet contracts `ownerKey`, `ownerKeySchema`, next to `ownerRefSchema` | `ownerKey` takes `ownerModel` plus optional nullable ids, so Foundry's looser `OwnerRef` fits |
-| `kingdom-holder.ts` `KingdomHolders`, `parseHeldSignetDescription`, `HolderView` | signet `SignetHolders`, `parseHeldSignetDescription`, `HolderView` | holder schema `.nullable()` as Foundry's. `SignetHolders<Ref>` takes refs `{ url, signetId, credentialFile }` (Foundry's `get` took a `KingdomIntegration`); `keyOf` sets the cache key (default the credential file), so Foundry keeps `forget(kingdomIntegrationId(...))` with `keyOf: kingdomIntegrationId` on refs that carry `owner`. No `configDir` constructor argument. `describe(ref)` takes the ref, where Foundry's took `(credentialFile, url, signetId)`. `HolderView` also carries the parsed `description` |
-| `kingdom-pairing.ts` `withdrawKingdomRegistration(configDir, url)` | signet `withdrawRegistration(root, url)` | root, not config dir; both throw Kingdom's refusal |
-| KCP `heldCredentials` | signet `heldCredentials(directory)` | none |
-| (new) | signet `holdPersonSignets(url, keyFile, directory, apiToken, signets, { name, replace })`, `withHoldLock(directory, fn)` | person enrollment under the installation hold lock |
+**Footprint (`v0.3.1`):** 1,726 lines (64.5 KB) of production TypeScript across 12 files in `src/`; 1,532 lines (56.8 KB) across 8 files in `test/` (72 tests, 183 assertions across 7 test files). Direct dependencies: `@inixiative/integrations`, `@inixiative/signet`, and `zod` (zero peer dependencies).
 
-Still in KCP: `HOSTED_KINGDOM_URL` and `defaultKingdomUrl(flag, saved, env)` (`kingdom.ts`), `redactSecrets` (`secrets.ts`). Still in Foundry because they depend on its `ConfigStore`, viewer or logger: `pairKingdom`, `pairKingdomIntegration`, `saveKingdomIntegration`, `disconnectKingdom`, `kingdomStatus`, `viewerRunning`, `shareViewerCredential` and the `KingdomInstallationConnection(s)` socket holders. `kingdom-token-helper.ts` `kingdomToken` moves when the git credential helper is built here.
-
-## Development
-
-```
+```sh
 bun install
-bun run check   # typecheck, Biome, tests
+bun run check       # runs check:all (tsc --noEmit, biome check ., bun test) under inixiative-config bounded (caps run time and memory)
 ```
 
-MIT
+## License
+
+MIT ([`LICENSE`](./LICENSE)).
