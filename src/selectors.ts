@@ -14,11 +14,10 @@ const binaryFamilies: Record<string, ProviderFamily> = {
 
 /**
  * `git push` and `git fetch` read the local working tree, so they run on this machine with a
- * short-lived credential from KCP's git credential helper (OPERATOR-ACCESS §4), never as a Kingdom
- * `execute`.
+ * short-lived credential from KCP's git credential helper, never as a Kingdom `execute`.
  */
 export const gitRefusal =
-  "KCP doesn't run git through Kingdom: git reads your working tree, so it runs locally with a short-lived credential from KCP's git credential helper (OPERATOR-ACCESS §4), which isn't built yet";
+  "KCP doesn't run git through Kingdom: git reads your working tree, so it runs locally with a short-lived credential from KCP's git credential helper, which isn't built yet";
 
 export const providerFamilyOf = (binary: string): ProviderFamily | null =>
   Object.hasOwn(binaryFamilies, binary) ? (binaryFamilies[binary] ?? null) : null;

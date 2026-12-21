@@ -20,8 +20,7 @@ export type OperationParser = (
 
 /**
  * One parser per provider family, turning a CLI's argv into the typed input of an operation
- * `@inixiative/signet` declares. Empty until the CLI operations are declared there
- * (OPERATOR-ACCESS §9, §11 step 1).
+ * `@inixiative/signet` declares. Empty until the CLI operations are declared there.
  */
 export const operationParsers: Partial<Record<ProviderFamily, OperationParser>> = {};
 

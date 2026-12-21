@@ -52,7 +52,7 @@ const route = (
     ...(extra.project ? { project: extra.project } : {}),
   });
 
-describe('resolveRoute (§5 order)', () => {
+describe('resolveRoute (precedence order)', () => {
   test('--signet reaching several integrations: the family narrows, then -i, else it is ambiguous', () => {
     const spanning: Reachable[] = [
       { ...tribeRailway, signetId: id(20) },

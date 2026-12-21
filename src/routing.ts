@@ -21,7 +21,7 @@ export type RouteVia = 'signet' | 'integration' | 'owner' | 'project' | 'single'
 export type Route =
   /** One integration, and every Signet held on it; `chooseSignet` picks one once the command is parsed. */
   | { status: 'resolved'; via: RouteVia; integrationId: string; signetIds: string[] }
-  /** Nothing this machine holds reaches it: ask the owner for a Signet (§5.6). */
+  /** Nothing this machine holds reaches it: ask the owner for a Signet. */
   | {
       status: 'ask';
       family: ProviderFamily;
@@ -143,7 +143,7 @@ function ownerContradiction(
 }
 
 /**
- * Which integration a command runs through (OPERATOR-ACCESS §5): an exact Signet, then `-i`, then
+ * Which integration a command runs through: an exact Signet, then `-i`, then
  * the owner flags, then the repo's mapping, then the one matching integration; when nothing
  * resolves, the owner is asked. Flags that contradict each other are refused.
  */
