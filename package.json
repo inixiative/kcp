@@ -32,13 +32,13 @@
   ],
   "license": "MIT",
   "dependencies": {
-    "@inixiative/integrations": "^0.9.2",
+    "@inixiative/integrations": "^0.10.0",
     "@inixiative/signet": "^0.38.0",
     "zod": "^4.3.6"
   },
   "devDependencies": {
     "@biomejs/biome": "2.5.2",
-    "@inixiative/config": "^0.5.302",
+    "@inixiative/config": "^0.5.303",
     "@types/bun": "1.4.4",
     "lefthook": "2.1.9",
     "typescript": "6.0.3"
