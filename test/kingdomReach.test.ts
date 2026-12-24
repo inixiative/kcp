@@ -67,11 +67,11 @@ describe('kingdom reach', () => {
       id(15),
     ]);
   });
-  test("a provider's family comes from the integration catalog; families KCP doesn't serve are null", async () => {
+  test("a provider's family comes from the integration catalog; an unknown one is null", async () => {
     const read = await reach();
     expect(providerFamilyOfIntegration(read, id(1))).toBe('railway');
     expect(providerFamilyOfIntegration(read, id(3))).toBe('github');
-    expect(providerFamilyOfIntegration(read, id(5))).toBeNull();
+    expect(providerFamilyOfIntegration(read, id(5))).toBe('google');
     expect(providerFamilyOfIntegration(read, id(99))).toBeNull();
   });
   test('a Signet on an integration the viewer cannot list takes its provider from the grant, and maps under Shared with you', async () => {

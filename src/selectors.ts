@@ -1,16 +1,27 @@
+import { providers } from '@inixiative/integrations/catalog/providers';
 import type { OwnerRef } from '@inixiative/signet/contracts';
 import { z } from 'zod';
 
 /** The CLIs KCP proxies, by the provider family whose integration runs them. */
-export const providerFamilySchema = z.enum(['railway', 'github', 'vercel', 'infisical']);
-export type ProviderFamily = z.infer<typeof providerFamilySchema>;
-
-const binaryFamilies: Record<string, ProviderFamily> = {
+const binaryFamilies = {
   railway: 'railway',
   gh: 'github',
   vercel: 'vercel',
   infisical: 'infisical',
-};
+} as const;
+
+/** What Kingdom calls an integration's provider: its family (`github`), else its own key (`linear`). */
+export const familyOfProvider = (provider: (typeof providers)[number]): string =>
+  provider.integrationFamily ?? provider.key;
+
+/** Every integration in the catalog, and every CLI KCP proxies. */
+export const providerFamilySchema = z.enum([
+  ...new Set([...providers.map(familyOfProvider), ...Object.values(binaryFamilies)]),
+]);
+export type ProviderFamily = z.infer<typeof providerFamilySchema>;
+
+/** `kcp call <integration> <operation>`: any operation, with no CLI of its own to stand in for. */
+export const callBinary = 'call';
 
 /**
  * `git push` and `git fetch` read the local working tree, so they run on this machine with a
@@ -20,7 +31,9 @@ export const gitRefusal =
   "KCP doesn't run git through Kingdom: git reads your working tree, so it runs locally with a short-lived credential from KCP's git credential helper, which isn't built yet";
 
 export const providerFamilyOf = (binary: string): ProviderFamily | null =>
-  Object.hasOwn(binaryFamilies, binary) ? (binaryFamilies[binary] ?? null) : null;
+  Object.hasOwn(binaryFamilies, binary)
+    ? binaryFamilies[binary as keyof typeof binaryFamilies]
+    : null;
 
 /**
  * An owner named by flags. Ids the flags didn't give stay absent, so a `-s` alone matches a Space
@@ -129,10 +142,19 @@ export function parseCommand(argv: readonly string[]): ParsedCommand {
   const binary = argv[index];
   if (!binary) throw new SelectorError('Name the CLI to run, for example: kcp railway logs');
   if (binary === 'git') throw new SelectorError(gitRefusal);
+  if (binary === callBinary) {
+    const family = providerFamilySchema.safeParse(argv[index + 1]);
+    if (!family.success)
+      throw new SelectorError(
+        `Name the integration to call: ${providerFamilySchema.options.join(', ')}`,
+      );
+    const args = argv.slice(index + 2);
+    return { selection: selectionFromIds(ids), binary, family: family.data, args };
+  }
   const family = providerFamilyOf(binary);
   if (!family)
     throw new SelectorError(
-      `KCP does not proxy ${binary}; it runs ${Object.keys(binaryFamilies).join(', ')}`,
+      `KCP does not proxy ${binary}; it runs ${Object.keys(binaryFamilies).join(', ')}, and kcp call reaches every other integration`,
     );
   return { selection: selectionFromIds(ids), binary, family, args: argv.slice(index + 1) };
 }

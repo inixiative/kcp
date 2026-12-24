@@ -138,7 +138,7 @@ export async function pairKcp(input: {
 
 /**
  * A Signet `kcp login --token` would enroll, as the person is asked to confirm it, with the
- * integrations it reaches whose provider family KCP serves.
+ * integrations it reaches that the catalog knows.
  */
 export type EnrollCandidate = {
   signetId: string;
@@ -149,7 +149,7 @@ export type EnrollCandidate = {
 /**
  * `kcp login --token`: acts as the person a Kingdom API token belongs to. With `signetId` it
  * enrolls this key on that one Signet. Without, it offers the Signets issued to the person (or
- * their memberships) on integrations whose provider family KCP serves and not held here yet, and
+ * their memberships) on integrations the catalog knows and not held here yet, and
  * enrolls them only once `confirm` agrees. With `request` it asks for a Signet on an integration
  * and waits for the owner. Every write goes through signet's hold lock; the token is used, never
  * stored.

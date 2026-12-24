@@ -93,7 +93,7 @@ describe('runCommand', () => {
       holders: holders(),
     });
     await expect(run).rejects.toThrow(NoOperationsError);
-    await expect(run).rejects.toThrow(/No operations are declared for railway yet/);
+    await expect(run).rejects.toThrow(/Use kcp call railway <operation>/);
     expect(requests).toBe(0);
     expect(described).toBe(0);
   });
@@ -136,7 +136,9 @@ describe('runCommand', () => {
     });
     expect(result).toEqual({ executionId: id(70), result: 'ok' });
     expect(seen.args).toEqual(['logs', '--service', 'api']);
-    expect(seen.resources).toEqual([{ id: id(21), name: 'api', kind: 'service' }]);
+    expect(seen.resources).toEqual([
+      { id: id(21), name: 'api', kind: 'service', operations: ['documents.search'] },
+    ]);
     expect(executed).toEqual([
       {
         file: credentialFile,

@@ -100,6 +100,18 @@ describe('parseCommand', () => {
       integrationId: integration,
     });
   });
+  test('call names any integration in the catalog, then its operation', () => {
+    expect(
+      parseCommand(['-i', integration, 'call', 'linear', 'issues.read', '--on', 'Web']),
+    ).toEqual({
+      selection: { integrationId: integration },
+      binary: 'call',
+      family: 'linear',
+      args: ['issues.read', '--on', 'Web'],
+    });
+    expect(() => parseCommand(['call', 'ssh', 'x'])).toThrow(/Name the integration.*slack/);
+    expect(() => parseCommand(['call'])).toThrow(SelectorError);
+  });
   test('git is the local credential-helper path, never a Kingdom execute', () => {
     expect(() => parseCommand(['git', 'push'])).toThrow(gitRefusal);
     expect(() => parseCommand(['-i', integration, 'git', 'fetch'])).toThrow(/credential helper/);

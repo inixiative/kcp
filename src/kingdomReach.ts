@@ -268,7 +268,7 @@ const providerNamedByReceivedGrants = (reach: KingdomReach, integrationId: strin
         : [],
     )[0];
 
-/** The provider family KCP serves that an integration belongs to, by the integration catalog; null for any other. */
+/** The provider family an integration belongs to, by the integration catalog; null for one it doesn't know. */
 export function providerFamilyOfIntegration(
   reach: KingdomReach,
   integrationId: string,

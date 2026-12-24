@@ -6,6 +6,7 @@ import {
   SignetHolders,
 } from '@inixiative/signet';
 import { accessInputSchema } from '@inixiative/signet/contracts';
+import { parseCall } from './call';
 import {
   isRefused,
   NoOperationsError,
@@ -21,7 +22,7 @@ import {
   resolveRoute,
   type SignetGrants,
 } from './routing';
-import { type ParsedCommand, type ProviderFamily, parseCommand } from './selectors';
+import { callBinary, type ParsedCommand, type ProviderFamily, parseCommand } from './selectors';
 import { holdGrantedSignets } from './session';
 
 /** Routing found nothing to run through; the message says what to do next. */
@@ -84,6 +85,7 @@ export async function heldReach(home: string, url: string, holders = new SignetH
               id: resource.id,
               name: resource.name,
               kind: resource.kind,
+              operations: [...(resources.get(resource.id)?.operations ?? []), operation.key],
             });
       return {
         integrationId,
@@ -104,6 +106,16 @@ export async function heldReach(home: string, url: string, holders = new SignetH
   });
 }
 
+/** Each resource once, with every operation the Signets holding it grant between them. */
+export function mergeResources(resources: readonly OperationResource[]): OperationResource[] {
+  const merged = new Map<string, OperationResource>();
+  for (const resource of resources) {
+    const operations = [...(merged.get(resource.id)?.operations ?? []), ...resource.operations];
+    merged.set(resource.id, { ...resource, operations: [...new Set(operations)] });
+  }
+  return [...merged.values()];
+}
+
 async function projectSelection(cwd: string, family: ProviderFamily) {
   const file = findProjectFile(cwd);
   return file ? projectSelections(await readProject(file))[family] : undefined;
@@ -118,9 +130,10 @@ const executeWithSignet: Execute = async (credentialFile, request) =>
   (await SignetClient.fromFile(credentialFile)).execute(request);
 
 /**
- * `kcp <selectors> <cli> <args…>`: route to an integration, parse the command into a declared
- * operation's typed input, pick the held Signet that grants it, and execute it through that
- * Signet. The argv itself is never sent, and a provider with no parser makes no network call.
+ * `kcp <selectors> <cli> <args…>` or `kcp <selectors> call <integration> <operation>`: route to an
+ * integration, parse the command into a declared operation's typed input, pick the held Signet
+ * that grants it, and execute it through that Signet, where Kingdom decides. The argv itself is
+ * never sent, and a CLI with no parser makes no network call.
  */
 export async function runCommand(input: {
   argv: readonly string[];
@@ -132,7 +145,8 @@ export async function runCommand(input: {
   execute?: Execute;
 }) {
   const command: ParsedCommand = parseCommand(input.argv);
-  const parser = (input.parsers ?? operationParsers)[command.family];
+  const parser =
+    command.binary === callBinary ? parseCall : (input.parsers ?? operationParsers)[command.family];
   if (!parser) throw new NoOperationsError(command.family);
   await holdGrantedSignets(input.home, input.url).catch(() => []);
   const reach = await heldReach(input.home, input.url, input.holders);
@@ -150,11 +164,7 @@ export async function runCommand(input: {
       (item) => item.signetId === signetId && item.integrationId === route.integrationId,
     ),
   );
-  const resources = [
-    ...new Map(
-      candidates.flatMap((item) => item.resources).map((resource) => [resource.id, resource]),
-    ).values(),
-  ];
+  const resources = mergeResources(candidates.flatMap((item) => item.resources));
   const parsed = parser(command.args, { binary: command.binary, resources });
   if (isRefused(parsed)) throw Error(`${command.binary}: ${parsed.refused}`);
   const chosen = chooseSignet(candidates, parsed, command.family);

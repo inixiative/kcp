@@ -1,14 +1,16 @@
 #!/usr/bin/env bun
 import { parseArgs } from 'node:util';
-import { heldCredentials, installationPaths } from '@inixiative/signet';
+import { heldCredentials, installationPaths, SignetHttpError } from '@inixiative/signet';
+import { grantedOperations } from './call';
 import { defaultKingdomUrl, kcpHome, savedKingdomUrl } from './kingdom';
 import { fetchKingdomReach, formatMap, kingdomMap } from './kingdomReach';
 import { NoOperationsError } from './operations';
-import { RouteError, runCommand } from './run';
+import { heldReach, RouteError, runCommand } from './run';
 import { redactSecrets } from './secrets';
 import { SelectorError } from './selectors';
 import {
   type EnrollCandidate,
+  holdGrantedSignets,
   loginWithSignet,
   loginWithToken,
   logout,
@@ -26,11 +28,16 @@ export const usage = `KCP, the Kingdom CLI proxy
   kcp status [--url URL]
   kcp map [--json] --token -|env [--url URL]
 
+  kcp operations [INTEGRATION]
+  kcp [selectors] call <integration> <operation> [--on RESOURCE] [--input JSON]
   kcp [selectors] <railway|gh|vercel|infisical> <args…>
     -i INTEGRATION_ID   -o ORGANIZATION_ID   -s SPACE_ID   -u USER_ID
     -o ORG -u USER      organization membership
     -s SPACE -u USER    space membership
     --signet SIGNET_ID  that exact grant
+
+  kcp operations prints every call this machine's Signets grant, where each may go and the input
+  it takes. kcp call makes one, on any integration: Kingdom runs it and holds the credential.
 
   --token takes a Kingdom API token from stdin (-) or from KINGDOM_TOKEN (env), never as an
   argument. It is for Kingdom's own API (login, map), never a selector: integrations run only
@@ -122,6 +129,12 @@ export async function main(argv: readonly string[], env = process.env, io = term
   const home = kcpHome(env);
   if (!['login', 'logout', 'status', 'map'].includes(command)) {
     const url = defaultKingdomUrl(undefined, await savedKingdomUrl(home), env);
+    if (command === 'operations') {
+      const { positionals } = parseArgs({ args: [...rest], allowPositionals: true });
+      await holdGrantedSignets(home, url);
+      print(grantedOperations(await heldReach(home, url), positionals[0]));
+      return 0;
+    }
     print(await runCommand({ argv, home, url, cwd: process.cwd() }));
     return 0;
   }
@@ -216,7 +229,7 @@ export async function main(argv: readonly string[], env = process.env, io = term
   return 0;
 }
 
-const operatorErrors = [SelectorError, RouteError, NoOperationsError];
+const operatorErrors = [SelectorError, RouteError, NoOperationsError, SignetHttpError];
 
 if (import.meta.main)
   main(Bun.argv.slice(2)).then(

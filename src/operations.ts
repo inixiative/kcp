@@ -1,7 +1,13 @@
 import type { ProviderFamily } from './selectors';
 
 /** A resource of the resolved integration a parser may name, as `access/describe` reports it. */
-export type OperationResource = { id: string; name: string; kind: string };
+export type OperationResource = {
+  id: string;
+  name: string;
+  kind: string;
+  /** The operations a held Signet grants on it. */
+  operations: readonly string[];
+};
 
 /** A command parsed into one declared operation's typed input; Kingdom never sees the argv. */
 export type ParsedOperation = {
@@ -18,16 +24,13 @@ export type OperationParser = (
   context: { binary: string; resources: readonly OperationResource[] },
 ) => ParsedOperation | RefusedOperation;
 
-/**
- * One parser per provider family, turning a CLI's argv into the typed input of an operation
- * `@inixiative/signet` declares. Empty until the CLI operations are declared there.
- */
+/** One parser per provider family whose own CLI KCP stands in for. None is written yet. */
 export const operationParsers: Partial<Record<ProviderFamily, OperationParser>> = {};
 
 export class NoOperationsError extends Error {
   constructor(readonly family: ProviderFamily) {
     super(
-      `No operations are declared for ${family} yet: Kingdom's catalog has no ${family} CLI operations, so KCP has nothing to send`,
+      `KCP can't turn ${family} CLI commands into operations yet. Use kcp call ${family} <operation>; kcp operations ${family} lists what you may call`,
     );
   }
 }
