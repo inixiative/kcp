@@ -295,6 +295,10 @@ bun install
 bun run check       # runs check:all (tsc --noEmit, biome check ., bun test) under inixiative-config bounded (caps run time and memory)
 ```
 
+## Contributing
+
+Contributions are welcome. Read the [contributing guide](https://github.com/inixiative/.github/blob/main/CONTRIBUTING.md) before you open a pull request. Aron Greenspan and the inixiative project own all inixiative work, and merged contributions become theirs under the contributor agreement.
+
 ## License
 
 MIT ([`LICENSE`](./LICENSE)).
