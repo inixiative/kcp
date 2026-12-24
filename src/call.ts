@@ -3,12 +3,13 @@ import { providers } from '@inixiative/integrations/catalog/providers';
 import { declaredOperationInputSchemas } from '@inixiative/integrations/operations/declaredOperationInputSchemas';
 import { findProviderOperation } from '@inixiative/integrations/operations/findProviderOperation';
 import { operationInputSchemaOf } from '@inixiative/integrations/operations/operationInputSchemaOf';
+import { accessInputSchema } from '@inixiative/signet/contracts';
 import { z } from 'zod';
 import type { OperationParser, OperationResource } from './operations';
-import { familyOfProvider } from './selectors';
+import { type ProviderFamily, providerFamilyNamed } from './selectors';
 
 const named = (resources: readonly OperationResource[]) =>
-  resources.map(({ name, id }) => `  --on ${JSON.stringify(name)}  (${id})`).join('\n');
+  resources.map(({ name, id }) => `  --on ${id}  ${name}`).join('\n');
 
 /** `<operation> [--on RESOURCE] [--input JSON]`, for any integration: nothing here knows which. */
 export const parseCall: OperationParser = (args, { resources }) => {
@@ -25,12 +26,15 @@ export const parseCall: OperationParser = (args, { resources }) => {
   const granted = resources.filter((resource) => resource.operations.includes(operation));
   if (!granted.length)
     return { refused: `no Signet held here grants ${operation}; kcp operations lists what does` };
-  const on = values.on
-    ? granted.filter(({ id, name }) => id === values.on || name === values.on)
-    : granted;
+  const on =
+    values.on !== undefined
+      ? granted.filter(({ id, name }) => id === values.on || name === values.on)
+      : granted;
   const [resource] = on;
   if (!resource)
-    return { refused: `${operation} is not granted on ${values.on}. It is on:\n${named(granted)}` };
+    return {
+      refused: `${operation} is not granted on ${JSON.stringify(values.on)}. It is on:\n${named(granted)}`,
+    };
   if (on.length > 1)
     return { refused: `${operation} is granted on several. Choose one:\n${named(on)}` };
 
@@ -52,12 +56,13 @@ function jsonOf(text: string): unknown {
 export function operationInput(family: string, operation: string) {
   const schema =
     providers
-      .filter((provider) => familyOfProvider(provider) === family)
+      .filter(({ key }) => providerFamilyNamed(key) === family)
       .map((provider) => findProviderOperation(provider.key, operation))
       .map((found) => (found ? operationInputSchemaOf(found) : null))
       .find((found) => found !== null) ?? declaredOperationInputSchemas[operation];
   if (!schema) return null;
-  const { $schema: _, ...described } = z.toJSONSchema(schema, { io: 'input' });
+  const { limit } = accessInputSchema.shape;
+  const { $schema: _, ...described } = z.toJSONSchema(schema.extend({ limit }), { io: 'input' });
   return described;
 }
 
@@ -65,7 +70,7 @@ export type GrantedOperation = {
   integration: string;
   integrationId: string;
   operation: string;
-  on: string[];
+  on: { id: string; name: string }[];
   input: NonNullable<ReturnType<typeof operationInput>>;
 };
 
@@ -79,11 +84,11 @@ export function grantedOperations(
     provider: string | null;
     resources: readonly OperationResource[];
   }[],
-  family?: string,
+  family?: ProviderFamily,
 ): GrantedOperation[] {
   const granted = new Map<string, GrantedOperation>();
   for (const { integrationId, provider, resources } of reach)
-    for (const { name, operations } of resources)
+    for (const { id, name, operations } of resources)
       for (const operation of operations) {
         if (!provider || (family && provider !== family)) continue;
         const input = operationInput(provider, operation);
@@ -96,7 +101,10 @@ export function grantedOperations(
           on: [],
           input,
         };
-        granted.set(key, { ...found, on: [...new Set([...found.on, name])] });
+        const on = found.on.some((resource) => resource.id === id)
+          ? found.on
+          : [...found.on, { id, name }];
+        granted.set(key, { ...found, on });
       }
   return [...granted.values()];
 }

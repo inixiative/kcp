@@ -109,7 +109,9 @@ describe('parseCommand', () => {
       family: 'linear',
       args: ['issues.read', '--on', 'Web'],
     });
-    expect(() => parseCommand(['call', 'ssh', 'x'])).toThrow(/Name the integration.*slack/);
+    // Gmail and Drive are one family in Kingdom, so either name finds it.
+    expect(parseCommand(['call', 'gmail', 'messages.read']).family).toBe('google');
+    expect(() => parseCommand(['call', 'ssh', 'x'])).toThrow(/No integration is called ssh/);
     expect(() => parseCommand(['call'])).toThrow(SelectorError);
   });
   test('git is the local credential-helper path, never a Kingdom execute', () => {

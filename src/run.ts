@@ -6,6 +6,7 @@ import {
   SignetHolders,
 } from '@inixiative/signet';
 import { accessInputSchema } from '@inixiative/signet/contracts';
+import { z } from 'zod';
 import { parseCall } from './call';
 import {
   isRefused,
@@ -57,7 +58,8 @@ export type HeldReach = Reachable &
 /**
  * What this machine's held Signets reach, as Kingdom describes them: one entry per Signet and
  * integration its resources sit on (a Signet has no integration of its own), each with that
- * integration's resources and grants. Revoked or unread Signets are left out.
+ * integration's resources and what it grants on them. Revoked Signets reach nothing. `unread` names
+ * those Kingdom gave no answer for, which may reach more.
  */
 export async function heldReach(home: string, url: string, holders = new SignetHolders()) {
   const held = await heldCredentials(installationPaths(home, url).directory);
@@ -69,7 +71,10 @@ export async function heldReach(home: string, url: string, holders = new SignetH
       ),
     ),
   );
-  return held.flatMap((credential, index): HeldReach[] => {
+  const unread = held.flatMap(({ signetId }, index) =>
+    views[index]?.status === 'unavailable' ? [signetId] : [],
+  );
+  const reach = held.flatMap((credential, index): HeldReach[] => {
     const description = views[index]?.description;
     if (!description) return [];
     const integrations = new Map<string, string>();
@@ -95,16 +100,14 @@ export async function heldReach(home: string, url: string, holders = new SignetH
         signetId: credential.signetId,
         credentialFile: credential.credentialFile,
         resources: [...resources.values()],
-        grants: description.operations.map((operation) => ({
-          operation: operation.key,
-          resourceIds: operation.resources
-            .filter((resource) => resource.integrationId === integrationId)
-            .map((resource) => resource.id),
-        })),
       };
     });
   });
+  return { reach, unread };
 }
+
+export const unreadMessage = (unread: readonly string[]) =>
+  `Kingdom didn't say what ${unread.length === 1 ? 'Signet' : 'Signets'} ${unread.join(', ')} may do`;
 
 /** Each resource once, with every operation the Signets holding it grant between them. */
 export function mergeResources(resources: readonly OperationResource[]): OperationResource[] {
@@ -126,8 +129,18 @@ type Execute = (
   request: Parameters<SignetClient['execute']>[0],
 ) => Promise<unknown>;
 
-const executeWithSignet: Execute = async (credentialFile, request) =>
-  (await SignetClient.fromFile(credentialFile)).execute(request);
+/** Longer than the client's own 20 s, because some operations run a model before they answer. */
+const EXECUTE_MS = 5 * 60_000;
+
+const executeWithSignet: Execute = async (credentialFile, request) => {
+  const client = await SignetClient.fromFile(credentialFile);
+  return client.execute(request, { timeoutMs: EXECUTE_MS }).catch((error: Error) => {
+    if (error.name !== 'TimeoutError') throw error;
+    throw Error(
+      `Kingdom didn't answer in ${EXECUTE_MS / 60_000} minutes. ${request.operation} may still have happened, so check before calling it again`,
+    );
+  });
+};
 
 /**
  * `kcp <selectors> <cli> <args…>` or `kcp <selectors> call <integration> <operation>`: route to an
@@ -149,7 +162,7 @@ export async function runCommand(input: {
     command.binary === callBinary ? parseCall : (input.parsers ?? operationParsers)[command.family];
   if (!parser) throw new NoOperationsError(command.family);
   await holdGrantedSignets(input.home, input.url).catch(() => []);
-  const reach = await heldReach(input.home, input.url, input.holders);
+  const { reach, unread } = await heldReach(input.home, input.url, input.holders);
   const project = await projectSelection(input.cwd, command.family);
   const route = resolveRoute({
     family: command.family,
@@ -157,6 +170,10 @@ export async function runCommand(input: {
     ...(project ? { project } : {}),
     reachable: reach,
   });
+  // An unread Signet may be the one that was meant, so only an exact choice is taken without it.
+  const exact = route.status === 'resolved' && ['signet', 'integration'].includes(route.via);
+  if (unread.length && !exact)
+    throw Error(`${unreadMessage(unread)}, so nothing was sent. Try again, or choose with -i`);
   if (route.status !== 'resolved') throw new RouteError(route);
   // In the route's (sorted) order, so the pick and the listing never depend on directory order.
   const candidates = route.signetIds.flatMap((signetId) =>
@@ -169,9 +186,15 @@ export async function runCommand(input: {
   if (isRefused(parsed)) throw Error(`${command.binary}: ${parsed.refused}`);
   const chosen = chooseSignet(candidates, parsed, command.family);
   if (chosen.status !== 'chosen') throw new RouteError(chosen);
+  const operationInput = accessInputSchema.safeParse({
+    ...parsed.input,
+    resourceId: parsed.resourceId,
+  });
+  if (!operationInput.success)
+    throw Error(`${command.binary}: ${z.prettifyError(operationInput.error)}`);
   return (input.execute ?? executeWithSignet)(chosen.signet.credentialFile, {
     integrationId: route.integrationId,
     operation: parsed.operation,
-    input: accessInputSchema.parse({ ...parsed.input, resourceId: parsed.resourceId }),
+    input: operationInput.data,
   });
 }

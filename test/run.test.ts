@@ -93,7 +93,7 @@ describe('runCommand', () => {
       holders: holders(),
     });
     await expect(run).rejects.toThrow(NoOperationsError);
-    await expect(run).rejects.toThrow(/Use kcp call railway <operation>/);
+    await expect(run).rejects.toThrow(/kcp call makes one/);
     expect(requests).toBe(0);
     expect(described).toBe(0);
   });
@@ -262,7 +262,8 @@ describe('heldReach', () => {
     const kcpHome = await home();
     await holdSignet(kcpHome, url, railway);
     await holdSignet(kcpHome, url, { signetId: id(19) });
-    const reach = await heldReach(kcpHome, url, holders());
+    const { reach, unread } = await heldReach(kcpHome, url, holders());
+    expect(unread).toEqual([]);
     expect(reach.map((item) => item.signetId)).toEqual([id(11)]);
     expect(reach[0]).toMatchObject({ provider: 'railway', owner: orgOwner(tribe) });
   });

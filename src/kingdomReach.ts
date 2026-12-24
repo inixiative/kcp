@@ -1,5 +1,3 @@
-import { findProvider } from '@inixiative/integrations/catalog/findProvider';
-import { providerSchema } from '@inixiative/integrations/contracts';
 import { authorizingServerOrigin, SignetHttpError } from '@inixiative/signet';
 import {
   type OwnerRef,
@@ -8,7 +6,7 @@ import {
   signetGrantSchema,
 } from '@inixiative/signet/contracts';
 import { z } from 'zod';
-import { type ProviderFamily, providerFamilySchema } from './selectors';
+import { type ProviderFamily, providerFamilyNamed } from './selectors';
 
 const meSchema = z.object({
   id: z.uuid(),
@@ -273,15 +271,10 @@ export function providerFamilyOfIntegration(
   reach: KingdomReach,
   integrationId: string,
 ): ProviderFamily | null {
-  const provider =
+  return providerFamilyNamed(
     reach.integrations.find((item) => item.id === integrationId)?.provider ??
-    providerNamedByReceivedGrants(reach, integrationId);
-  const knownProvider = providerSchema.safeParse(provider);
-  if (!knownProvider.success) return null;
-  const parsed = providerFamilySchema.safeParse(
-    findProvider(knownProvider.data)?.integrationFamily ?? knownProvider.data,
+      providerNamedByReceivedGrants(reach, integrationId),
   );
-  return parsed.success ? parsed.data : null;
 }
 
 export type MapIntegration = {

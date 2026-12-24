@@ -5,9 +5,9 @@ import { grantedOperations } from './call';
 import { defaultKingdomUrl, kcpHome, savedKingdomUrl } from './kingdom';
 import { fetchKingdomReach, formatMap, kingdomMap } from './kingdomReach';
 import { NoOperationsError } from './operations';
-import { heldReach, RouteError, runCommand } from './run';
+import { heldReach, RouteError, runCommand, unreadMessage } from './run';
 import { redactSecrets } from './secrets';
-import { SelectorError } from './selectors';
+import { noIntegration, providerFamilyNamed, SelectorError } from './selectors';
 import {
   type EnrollCandidate,
   holdGrantedSignets,
@@ -131,9 +131,14 @@ export async function main(argv: readonly string[], env = process.env, io = term
     const url = defaultKingdomUrl(undefined, await savedKingdomUrl(home), env);
     if (command === 'operations') {
       const { positionals } = parseArgs({ args: [...rest], allowPositionals: true });
+      const [name] = positionals;
+      const family = providerFamilyNamed(name);
+      if (name !== undefined && !family) throw new SelectorError(noIntegration(name));
       await holdGrantedSignets(home, url);
-      print(grantedOperations(await heldReach(home, url), positionals[0]));
-      return 0;
+      const { reach, unread } = await heldReach(home, url);
+      print(grantedOperations(reach, family ?? undefined));
+      if (unread.length) console.error(`${unreadMessage(unread)}, so this list may be short`);
+      return unread.length ? 1 : 0;
     }
     print(await runCommand({ argv, home, url, cwd: process.cwd() }));
     return 0;
@@ -239,7 +244,10 @@ if (import.meta.main)
     (error: unknown) => {
       const message =
         error instanceof Error &&
-        (error.name === 'Error' || operatorErrors.some((type) => error instanceof type))
+        (error.name === 'Error' ||
+          // A flag `parseArgs` doesn't know, named in its message.
+          ('code' in error && String(error.code).startsWith('ERR_PARSE_ARGS')) ||
+          operatorErrors.some((type) => error instanceof type))
           ? error.message
           : 'kcp failed; check the Kingdom address and KCP_HOME';
       console.error(redactSecrets(message));

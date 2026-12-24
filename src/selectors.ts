@@ -1,4 +1,6 @@
+import { findProvider } from '@inixiative/integrations/catalog/findProvider';
 import { providers } from '@inixiative/integrations/catalog/providers';
+import { providerSchema } from '@inixiative/integrations/contracts';
 import type { OwnerRef } from '@inixiative/signet/contracts';
 import { z } from 'zod';
 
@@ -10,15 +12,25 @@ const binaryFamilies = {
   infisical: 'infisical',
 } as const;
 
-/** What Kingdom calls an integration's provider: its family (`github`), else its own key (`linear`). */
-export const familyOfProvider = (provider: (typeof providers)[number]): string =>
-  provider.integrationFamily ?? provider.key;
-
 /** Every integration in the catalog, and every CLI KCP proxies. */
 export const providerFamilySchema = z.enum([
-  ...new Set([...providers.map(familyOfProvider), ...Object.values(binaryFamilies)]),
+  ...new Set([
+    ...providers.map(({ key, integrationFamily }) => integrationFamily ?? key),
+    ...Object.values(binaryFamilies),
+  ]),
 ]);
 export type ProviderFamily = z.infer<typeof providerFamilySchema>;
+
+/**
+ * What Kingdom calls an integration's provider: its family (`gmail` is `google`), else its own key
+ * (`linear`). Null for a name nothing in the catalog has.
+ */
+export function providerFamilyNamed(name: string | null | undefined): ProviderFamily | null {
+  const provider = providerSchema.safeParse(name);
+  const family = provider.success ? findProvider(provider.data)?.integrationFamily : null;
+  const parsed = providerFamilySchema.safeParse(family ?? name);
+  return parsed.success ? parsed.data : null;
+}
 
 /** `kcp call <integration> <operation>`: any operation, with no CLI of its own to stand in for. */
 export const callBinary = 'call';
@@ -114,6 +126,9 @@ export function selectionFromIds(ids: SelectorIds): Selection {
 const flagFor = (key: string) =>
   Object.entries(flagKeys).find(([, value]) => value === key)?.[0] ?? key;
 
+export const noIntegration = (name: string | undefined) =>
+  `${name ? `No integration is called ${name}` : 'Name the integration to call'}; kcp operations lists the calls you may make`;
+
 /**
  * `kcp [selectors] <cli> <args…>`: selector flags come first; the first other word is the CLI, and
  * everything after it is that CLI's, untouched.
@@ -143,13 +158,9 @@ export function parseCommand(argv: readonly string[]): ParsedCommand {
   if (!binary) throw new SelectorError('Name the CLI to run, for example: kcp railway logs');
   if (binary === 'git') throw new SelectorError(gitRefusal);
   if (binary === callBinary) {
-    const family = providerFamilySchema.safeParse(argv[index + 1]);
-    if (!family.success)
-      throw new SelectorError(
-        `Name the integration to call: ${providerFamilySchema.options.join(', ')}`,
-      );
-    const args = argv.slice(index + 2);
-    return { selection: selectionFromIds(ids), binary, family: family.data, args };
+    const family = providerFamilyNamed(argv[index + 1]);
+    if (!family) throw new SelectorError(noIntegration(argv[index + 1]));
+    return { selection: selectionFromIds(ids), binary, family, args: argv.slice(index + 2) };
   }
   const family = providerFamilyOf(binary);
   if (!family)

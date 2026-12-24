@@ -115,14 +115,15 @@ kcp operations            # every call this machine's Signets grant
 kcp operations linear     # one integration's
 
 kcp call github pulls.read --on inixiative/kingdom --input '{"pullNumber":12}'
-kcp call linear issues.read
+kcp call linear issues.read --input '{"issueId":"WEB-12"}'
 ```
 
-- **`kcp operations [INTEGRATION]`** prints JSON: each operation, the resources it is granted `on`, and its `input` as JSON Schema. Grants that are held rather than called, such as events and model logins, are left out.
+- **`kcp operations [INTEGRATION]`** prints JSON: each operation, the resources it is granted `on`, and its `input` as JSON Schema. A list is cut at `limit`, 20 unless you ask for up to 50. Grants that are held rather than called, such as events and model logins, are left out.
 - **`kcp call <integration> <operation>`** makes one call and prints its result as JSON.
   - `--on` takes a resource's name or ID. Leave it out when the operation is granted on only one.
   - `--input` takes a JSON object with the operation's own fields. It cannot change the resource.
-- The integration is its catalog name, or its family's: `github`, `google`, `atlassian`, `inixiative`.
+- The integration is its catalog name (`linear`, `gmail`) or its family's (`github`, `google`). Several of one family: choose with `-i`.
+- When Kingdom can't say what a held Signet may do, nothing is sent unless `-i` or `--signet` chose the integration.
 - An operation no held Signet grants is refused here. Kingdom checks every call again and is the one that decides.
 - Nothing in KCP is written for one integration. A new one in [`@inixiative/integrations`](https://github.com/inixiative/integrations) is callable once KCP takes that release.
 
@@ -288,7 +289,7 @@ All value exports from `@inixiative/kcp`:
 | Selectors & owners | `parseCommand`, `selectionFromIds`, `ownerFromIds`, `ownerMatches`, `providerFamilyOf`, `providerFamilySchema`, `gitRefusal`, `SelectorError` |
 | Routing | `resolveRoute`, `chooseSignet` |
 | Project config | `findProjectFile`, `readProject`, `projectSelections`, `kcpProjectSchema`, `projectRouteSchema`, `projectFileName` |
-| Calls | `grantedOperations`, `operationInput`, `parseCall` |
+| Calls | `grantedOperations`, `operationInput`, `parseCall`, `providerFamilyNamed` |
 | Execution & parsers | `runCommand`, `heldReach`, `operationParsers`, `isRefused`, `routeMessage`, `RouteError`, `NoOperationsError` |
 | Secret redaction | `redactSecrets` (scrubs `kingdom_*`, `signet_renew_*`, and `<environment>_<model>_<48 hex>` API tokens) |
 
@@ -309,7 +310,7 @@ All value exports from `@inixiative/kcp`:
 
 ## Footprint and development
 
-**Footprint (`v0.4.0`):** 1,875 lines (71.1 KB) of production TypeScript across 13 files in `src/`; 1,679 lines (62.4 KB) across 9 files in `test/` (84 tests, 206 assertions across 8 test files). Direct dependencies: `@inixiative/integrations`, `@inixiative/signet`, and `zod` (zero peer dependencies).
+**Footprint (`v0.4.0`):** 1,917 lines (73.2 KB) of production TypeScript across 13 files in `src/`; 1,721 lines (63.9 KB) across 9 files in `test/` (88 tests, 215 assertions across 8 test files). Direct dependencies: `@inixiative/integrations`, `@inixiative/signet`, and `zod` (zero peer dependencies).
 
 ```sh
 bun install

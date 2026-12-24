@@ -30,7 +30,7 @@ export const operationParsers: Partial<Record<ProviderFamily, OperationParser>> 
 export class NoOperationsError extends Error {
   constructor(readonly family: ProviderFamily) {
     super(
-      `KCP can't turn ${family} CLI commands into operations yet. Use kcp call ${family} <operation>; kcp operations ${family} lists what you may call`,
+      `KCP can't turn ${family} CLI commands into operations yet. kcp operations lists the calls you may make, and kcp call makes one`,
     );
   }
 }

@@ -206,10 +206,10 @@ export function resolveRoute(input: RouteInput): Route {
   return byMatches(input, ofFamily(input), 'single');
 }
 
-/** What one held Signet grants: each operation and the resources it reaches. */
+/** What one held Signet grants: each resource and the operations it may use there. */
 export type SignetGrants = {
   signetId: string;
-  grants: readonly { operation: string; resourceIds: readonly string[] }[];
+  resources: readonly { id: string; operations: readonly string[] }[];
 };
 
 /**
@@ -225,9 +225,8 @@ export function chooseSignet<Candidate extends SignetGrants & Reachable>(
   const [only] = candidates;
   if (only && candidates.length === 1) return { status: 'chosen', signet: only };
   const granting = candidates.filter((candidate) =>
-    candidate.grants.some(
-      (grant) =>
-        grant.operation === parsed.operation && grant.resourceIds.includes(parsed.resourceId),
+    candidate.resources.some(
+      ({ id, operations }) => id === parsed.resourceId && operations.includes(parsed.operation),
     ),
   );
   const [first] = granting;

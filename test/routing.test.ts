@@ -242,7 +242,7 @@ describe('chooseSignet', () => {
   const grants = (signetId: string, operation: string, resourceId: string) => ({
     ...tribeRailway,
     signetId,
-    grants: [{ operation, resourceIds: [resourceId] }],
+    resources: [{ id: resourceId, operations: [operation] }],
   });
   const parsed = { operation: 'railway.logs.read', resourceId: id(40) };
   test('the only held Signet is used, whatever it grants: Kingdom judges', () => {
