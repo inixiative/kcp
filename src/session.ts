@@ -138,7 +138,7 @@ export async function pairKcp(input: {
 
 /**
  * A Signet `kcp login --token` would enroll, as the person is asked to confirm it, with the
- * integrations it reaches whose provider family KCP serves.
+ * integrations it reaches that the catalog knows.
  */
 export type EnrollCandidate = {
   signetId: string;
@@ -149,7 +149,7 @@ export type EnrollCandidate = {
 /**
  * `kcp login --token`: acts as the person a Kingdom API token belongs to. With `signetId` it
  * enrolls this key on that one Signet. Without, it offers the Signets issued to the person (or
- * their memberships) on integrations whose provider family KCP serves and not held here yet, and
+ * their memberships) on integrations the catalog knows and not held here yet, and
  * enrolls them only once `confirm` agrees. With `request` it asks for a Signet on an integration
  * and waits for the owner. Every write goes through signet's hold lock; the token is used, never
  * stored.
@@ -340,12 +340,17 @@ export async function logout(home: string, url: string) {
   };
 }
 
+/** Whether a held Signet's enrollment on this machine ended, so it can no longer renew itself. */
+export const isExpired = (held: { idleExpiresAt: string; renewalExpiresAt: string }) =>
+  Math.min(Date.parse(held.idleExpiresAt), Date.parse(held.renewalExpiresAt)) <= Date.now();
+
 export type HeldStatus = {
   signetId: string;
   /** The integrations its resources sit on, as Kingdom describes them now; empty when unread. */
   integrations: { integrationId: string; provider: string }[];
   owner: OwnerRef | null;
-  status: HolderView['status'];
+  /** `expired`: its enrollment on this machine ended, and enrolling again renews it. */
+  status: HolderView['status'] | 'expired';
   renewalExpiresAt: string;
 };
 
@@ -375,7 +380,7 @@ export async function status(home: string, url: string, holders = new SignetHold
           ).values(),
         ],
         owner: credential.owner ?? null,
-        status: view.status,
+        status: isExpired(credential) ? 'expired' : view.status,
         renewalExpiresAt: credential.renewalExpiresAt,
       };
     }),

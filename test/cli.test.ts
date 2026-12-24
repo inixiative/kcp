@@ -112,10 +112,10 @@ describe('--token', () => {
     ).rejects.toThrow(/never the token itself/);
     expect(enrolled).toEqual([]);
   });
-  test('login --token env --yes enrolls the Signets on families KCP serves', async () => {
+  test('login --token env --yes enrolls the Signets issued to you', async () => {
     const home = await kcpEnv({ KINGDOM_TOKEN: token });
     expect(await main(['login', '--token', 'env', '--yes', '--url', url], home, io())).toBe(0);
-    expect(enrolled).toEqual([id(11), id(14)]);
+    expect(enrolled).toEqual([id(11), id(14), id(15)]);
   });
   test('login --token - without --yes refuses when nothing can ask: stdin held the token', async () => {
     const home = await kcpEnv();
@@ -133,7 +133,7 @@ describe('--token', () => {
     await expect(
       main(['login', '--token', 'env', '--url', url], home, io({ interactive: true, asked })),
     ).rejects.toThrow(/Nothing enrolled/);
-    expect(asked).toEqual(['Enroll these 2? [y/N] ']);
+    expect(asked).toEqual(['Enroll these 3? [y/N] ']);
     expect(
       await main(
         ['login', '--token', 'env', '--url', url],
@@ -141,7 +141,7 @@ describe('--token', () => {
         io({ interactive: true, ask: async () => 'y' }),
       ),
     ).toBe(0);
-    expect(enrolled).toEqual([id(11), id(14)]);
+    expect(enrolled).toEqual([id(11), id(14), id(15)]);
   });
   test('login --token - --signet enrolls just that one', async () => {
     const home = await kcpEnv();

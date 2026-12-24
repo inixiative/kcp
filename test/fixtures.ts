@@ -32,7 +32,7 @@ export const credentials = () => ({
 export async function holdSignet(
   home: string,
   url: string,
-  signet: { signetId: string; owner?: OwnerRef },
+  signet: { signetId: string; owner?: OwnerRef; idleExpiresAt?: string },
 ) {
   const { directory, keyFile } = installationPaths(home, url);
   await writePrivateJson(keyFile, generateSignetKey());

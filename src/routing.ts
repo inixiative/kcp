@@ -155,7 +155,7 @@ export function resolveRoute(input: RouteInput): Route {
     if (!held.length)
       return {
         status: 'error',
-        reason: `This machine holds no Signet ${signetId}; kcp login --signet ${signetId}`,
+        reason: `This machine can use no Signet ${signetId}; enroll it with kcp login --signet ${signetId} --token env`,
       };
     // A Signet may reach several integrations: `-i` narrows to one, then the command's family.
     const named = selection.integrationId
@@ -206,10 +206,10 @@ export function resolveRoute(input: RouteInput): Route {
   return byMatches(input, ofFamily(input), 'single');
 }
 
-/** What one held Signet grants: each operation and the resources it reaches. */
+/** What one held Signet grants: each resource and the operations it may use there. */
 export type SignetGrants = {
   signetId: string;
-  grants: readonly { operation: string; resourceIds: readonly string[] }[];
+  resources: readonly { id: string; operations: readonly string[] }[];
 };
 
 /**
@@ -225,9 +225,8 @@ export function chooseSignet<Candidate extends SignetGrants & Reachable>(
   const [only] = candidates;
   if (only && candidates.length === 1) return { status: 'chosen', signet: only };
   const granting = candidates.filter((candidate) =>
-    candidate.grants.some(
-      (grant) =>
-        grant.operation === parsed.operation && grant.resourceIds.includes(parsed.resourceId),
+    candidate.resources.some(
+      ({ id, operations }) => id === parsed.resourceId && operations.includes(parsed.operation),
     ),
   );
   const [first] = granting;

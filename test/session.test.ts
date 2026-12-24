@@ -99,7 +99,7 @@ describe('login', () => {
     ).rejects.toThrow(/'kcp' installation kind/);
   });
 
-  test('--token lists the Signets on families KCP serves, enrolls them once confirmed, and never stores the token', async () => {
+  test('--token lists the Signets issued to you, enrolls them once confirmed, and never stores the token', async () => {
     calls.length = 0;
     const kcpHome = await home();
     const offered: EnrollCandidate[][] = [];
@@ -126,9 +126,14 @@ describe('login', () => {
           name: 'GitHub for Aron',
           integrations: [{ integrationId: id(3), family: 'github' }],
         },
+        {
+          signetId: id(15),
+          name: 'Gmail for Aron',
+          integrations: [{ integrationId: id(5), family: 'google' }],
+        },
       ],
     ]);
-    expect(result).toEqual({ url, signetIds: [id(11), id(14)] });
+    expect(result).toEqual({ url, signetIds: [id(11), id(14), id(15)] });
     expect(enrolls()[0]).toMatchObject({
       authorization: `Bearer ${apiToken}`,
       dpop: true,
@@ -140,7 +145,6 @@ describe('login', () => {
       owner: orgOwner(tribe),
       url,
     });
-    expect(existsSync(join(directory, `signet-${id(15)}.json`))).toBe(false);
     expect(await savedKingdomUrl(kcpHome)).toBe(url);
     for (const name of await readdir(directory))
       expect(await readFile(join(directory, name), 'utf8')).not.toContain(apiToken);
@@ -207,8 +211,8 @@ describe('login', () => {
     const kcpHome = await home();
     const login = () => loginWithToken({ home: kcpHome, url, apiToken, confirm: async () => true });
     const [first, second] = await Promise.all([login(), login()]);
-    expect([...first.signetIds, ...second.signetIds].sort()).toEqual([id(11), id(14)]);
-    expect(enrolls()).toHaveLength(2);
+    expect([...first.signetIds, ...second.signetIds].sort()).toEqual([id(11), id(14), id(15)]);
+    expect(enrolls()).toHaveLength(3);
     expect(existsSync(join(installationPaths(kcpHome, url).directory, '.hold-lock'))).toBe(false);
   });
 
