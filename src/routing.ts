@@ -155,7 +155,7 @@ export function resolveRoute(input: RouteInput): Route {
     if (!held.length)
       return {
         status: 'error',
-        reason: `This machine holds no Signet ${signetId}; kcp login --signet ${signetId}`,
+        reason: `This machine can use no Signet ${signetId}; enroll it with kcp login --signet ${signetId} --token env`,
       };
     // A Signet may reach several integrations: `-i` narrows to one, then the command's family.
     const named = selection.integrationId

@@ -340,12 +340,17 @@ export async function logout(home: string, url: string) {
   };
 }
 
+/** Whether a held Signet's enrollment on this machine ended, so it can no longer renew itself. */
+export const isExpired = (held: { idleExpiresAt: string; renewalExpiresAt: string }) =>
+  Math.min(Date.parse(held.idleExpiresAt), Date.parse(held.renewalExpiresAt)) <= Date.now();
+
 export type HeldStatus = {
   signetId: string;
   /** The integrations its resources sit on, as Kingdom describes them now; empty when unread. */
   integrations: { integrationId: string; provider: string }[];
   owner: OwnerRef | null;
-  status: HolderView['status'];
+  /** `expired`: its enrollment on this machine ended, and enrolling again renews it. */
+  status: HolderView['status'] | 'expired';
   renewalExpiresAt: string;
 };
 
@@ -375,7 +380,7 @@ export async function status(home: string, url: string, holders = new SignetHold
           ).values(),
         ],
         owner: credential.owner ?? null,
-        status: view.status,
+        status: isExpired(credential) ? 'expired' : view.status,
         renewalExpiresAt: credential.renewalExpiresAt,
       };
     }),

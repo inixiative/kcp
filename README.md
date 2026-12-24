@@ -120,10 +120,10 @@ kcp call linear issues.read --input '{"issueId":"WEB-12"}'
 
 - **`kcp operations [INTEGRATION]`** (exits `1` when Kingdom didn't fully answer for a held Signet, since the list may be short) prints JSON: each operation, the resources it is granted `on`, and its `input` as JSON Schema. A list is cut at `limit`, 20 unless you ask for up to 50. Grants that are held rather than called, such as events and model logins, are left out.
 - **`kcp call <integration> <operation>`** makes one call and prints its result as JSON.
-  - `--on` takes a resource's name or ID. Leave it out when the operation is granted on only one.
+  - `--on` takes a resource's name or ID. Leave it out when the operation is granted on only one, and KCP could read all that is granted.
   - `--input` takes a JSON object with the operation's own fields. It cannot change the resource.
 - The integration is its catalog name (`linear`, `gmail`) or its family's (`github`, `google`). Several of one family: choose with `-i`.
-- When Kingdom can't say what a held Signet may do, nothing is sent unless `-i` or `--signet` chose the integration.
+- When Kingdom can't say what a held Signet may do, nothing is sent unless `-i` or `--signet` chose the integration and `--on` the resource. An expired Signet reaches nothing: KCP goes on without it and says so.
 - An operation no held Signet grants is refused here. Kingdom checks every call again and is the one that decides.
 - Nothing in KCP is written for one integration. A new one in [`@inixiative/integrations`](https://github.com/inixiative/integrations) is callable once KCP takes that release.
 
@@ -284,7 +284,7 @@ All value exports from `@inixiative/kcp`:
 | Area | Exports |
 | --- | --- |
 | Kingdom URL & home | `HOSTED_KINGDOM_URL`, `kcpHome`, `savedKingdomUrl`, `saveKingdomUrl`, `defaultKingdomUrl` |
-| Session lifecycle | `pairKcp`, `loginWithToken`, `loginWithSignet`, `logout`, `status`, `pairedInstallation`, `holdGrantedSignets`, `kcpInstallationKind`, `supportedInstallationKind`, `pairedInstallationSchema` |
+| Session lifecycle | `pairKcp`, `loginWithToken`, `loginWithSignet`, `logout`, `status`, `isExpired`, `pairedInstallation`, `holdGrantedSignets`, `kcpInstallationKind`, `supportedInstallationKind`, `pairedInstallationSchema` |
 | Kingdom reach & map | `fetchKingdomReach`, `enrollableSignets`, `signetIntegrationIds`, `providerFamilyOfIntegration`, `kingdomMap`, `formatMap` |
 | Selectors & owners | `parseCommand`, `selectionFromIds`, `ownerFromIds`, `ownerMatches`, `providerFamilyOf`, `providerFamilySchema`, `gitRefusal`, `SelectorError` |
 | Routing | `resolveRoute`, `chooseSignet` |
@@ -310,7 +310,7 @@ All value exports from `@inixiative/kcp`:
 
 ## Footprint and development
 
-**Footprint (`v0.4.0`):** 1,979 lines (76.2 KB) of production TypeScript across 13 files in `src/`; 1,765 lines (65.7 KB) across 9 files in `test/` (92 tests, 227 assertions across 8 test files). Direct dependencies: `@inixiative/integrations`, `@inixiative/signet`, and `zod` (zero peer dependencies).
+**Footprint (`v0.4.0`):** 2,026 lines (78.2 KB) of production TypeScript across 13 files in `src/`; 1,784 lines (66.9 KB) across 9 files in `test/` (93 tests, 234 assertions across 8 test files). Direct dependencies: `@inixiative/integrations`, `@inixiative/signet`, and `zod` (zero peer dependencies).
 
 ```sh
 bun install

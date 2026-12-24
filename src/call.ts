@@ -12,7 +12,7 @@ const named = (resources: readonly OperationResource[]) =>
   resources.map(({ name, id }) => `  --on ${id}  ${name}`).join('\n');
 
 /** `<operation> [--on RESOURCE] [--input JSON]`, for any integration: nothing here knows which. */
-export const parseCall: OperationParser = (args, { resources }) => {
+export const parseCall: OperationParser = (args, { resources, mayReachMore }) => {
   const { values, positionals } = parseArgs({
     args: [...args],
     options: {
@@ -34,6 +34,10 @@ export const parseCall: OperationParser = (args, { resources }) => {
   const granted = resources.filter((resource) => resource.operations.includes(operation));
   if (!granted.length)
     return { refused: `no Signet held here grants ${operation}; kcp operations lists what does` };
+  if (onto === undefined && mayReachMore)
+    return {
+      refused: `${operation} may be granted on more than these. Choose one:\n${named(granted)}`,
+    };
   const on =
     onto !== undefined ? granted.filter(({ id, name }) => id === onto || name === onto) : granted;
   const [resource] = on;

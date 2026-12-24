@@ -21,7 +21,12 @@ export type RefusedOperation = { refused: string };
 
 export type OperationParser = (
   args: readonly string[],
-  context: { binary: string; resources: readonly OperationResource[] },
+  context: {
+    binary: string;
+    resources: readonly OperationResource[];
+    /** Some of what is reachable couldn't be read, so the only resource seen may not be the only one. */
+    mayReachMore: boolean;
+  },
 ) => ParsedOperation | RefusedOperation;
 
 /** One parser per provider family whose own CLI KCP stands in for. None is written yet. */

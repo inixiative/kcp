@@ -6,6 +6,7 @@ import { SignetHolders, SignetHttpError } from '@inixiative/signet';
 import { grantedOperations } from '../src/call';
 import { executionError, heldReach, runCommand } from '../src/run';
 import { integrationNamed } from '../src/selectors';
+import { status } from '../src/session';
 import { holdSignet, id, orgOwner, tribe } from './fixtures';
 
 const url = 'http://127.0.0.1:1';
@@ -137,10 +138,14 @@ describe('a Signet Kingdom gave no answer for', () => {
     expect(sent).toEqual([]);
   });
 
-  test('an integration chosen exactly is still called', async () => {
+  test('an integration chosen exactly is still called, on a resource chosen exactly', async () => {
     const { kcp, sent } = await machine(id(12));
-    await kcp('-i', id(1), 'call', 'github', 'commits.read');
-    expect(sent).toHaveLength(1);
+    const call = ['call', 'github', 'commits.read'];
+    await expect(kcp('-i', id(1), ...call)).rejects.toThrow(/more than these[\s\S]*--on/);
+    expect(sent).toEqual([]);
+    await kcp('-i', id(1), ...call, '--on', id(21));
+    await kcp('--signet', id(11), ...call);
+    expect(sent).toHaveLength(2);
   });
 });
 
@@ -202,11 +207,25 @@ test('a resource or an input given twice is refused, never the last one taken', 
 
 test('a call that failed after it was sent says so, unless Kingdom refused it', () => {
   const refused = new SignetHttpError(403, 'Not granted');
-  expect(executionError(refused, 'pulls.create')).toBe(refused);
+  const missing = new SignetHttpError(502, 'provider_not_found; execution 1');
+  for (const error of [refused, missing]) expect(executionError(error, 'pulls.create')).toBe(error);
   for (const error of [
     new TypeError('socket closed'),
     new SyntaxError('<'),
     new SignetHttpError(502),
+    new SignetHttpError(502, 'provider_timeout; execution 1'),
   ])
     expect(executionError(error, 'pulls.create').message).toMatch(/may still have happened/);
+});
+
+test('when the only Signet expired, the person is told to enroll it, not to ask for one', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'kcp-call-'));
+  homes.push(home);
+  const past = new Date(Date.now() - 1000).toISOString();
+  await holdSignet(home, url, { signetId: id(11), owner: orgOwner(tribe), idleExpiresAt: past });
+  const only = { argv: ['call', 'github', 'commits.read'], home, url, cwd: home };
+  const failed = await runCommand({ ...only, holders: holders() }).catch((error: Error) => error);
+  expect(String(failed)).toMatch(/expired.*kcp login --signet/);
+  expect(String(failed)).not.toContain('Ask the integration');
+  expect((await status(home, url, holders())).signets).toMatchObject([{ status: 'expired' }]);
 });

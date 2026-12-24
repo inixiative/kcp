@@ -26,7 +26,7 @@ import {
   type SignetGrants,
 } from './routing';
 import { callBinary, type ParsedCommand, type ProviderFamily, parseCommand } from './selectors';
-import { holdGrantedSignets } from './session';
+import { holdGrantedSignets, isExpired } from './session';
 
 /** Routing found nothing to run through; the message says what to do next. */
 export class RouteError extends Error {
@@ -57,19 +57,19 @@ export type HeldReach = Reachable &
     resources: OperationResource[];
   };
 
+export type Unread = { signetId: string; why: 'unanswered' | 'unreadable' };
+
 /**
  * What this machine's held Signets reach, as Kingdom describes them: one entry per Signet and
  * integration its resources sit on (a Signet has no integration of its own), each with that
  * integration's resources and what it grants on them. Revoked Signets reach nothing, and neither do
- * the `expired`, until they are enrolled again. `unread` names those Kingdom gave no full answer
- * for, which may reach more.
+ * the `expired`, until they are enrolled again. Those in `unread` may reach more: Kingdom gave no
+ * answer for them, or granted something this KCP can't read.
  */
 export async function heldReach(home: string, url: string, holders = new SignetHolders()) {
   const credentials = await heldCredentials(installationPaths(home, url).directory);
-  const lapsed = ({ idleExpiresAt, renewalExpiresAt }: (typeof credentials)[number]) =>
-    Math.min(Date.parse(idleExpiresAt), Date.parse(renewalExpiresAt)) <= Date.now();
-  const expired = credentials.filter(lapsed).map(({ signetId }) => signetId);
-  const held = credentials.filter((credential) => !lapsed(credential));
+  const expired = credentials.filter(isExpired).map(({ signetId }) => signetId);
+  const held = credentials.filter((credential) => !isExpired(credential));
   const views: HolderView[] = await Promise.all(
     held.map((credential) =>
       holders.get(
@@ -78,11 +78,13 @@ export async function heldReach(home: string, url: string, holders = new SignetH
       ),
     ),
   );
-  const unread = held.flatMap(({ signetId }, index) =>
-    views[index]?.status === 'unavailable' || views[index]?.description?.dropped.length
-      ? [signetId]
-      : [],
-  );
+  const unread = held.flatMap(({ signetId }, index): Unread[] => {
+    if (views[index]?.status === 'unavailable') return [{ signetId, why: 'unanswered' }];
+    const dropped = views[index]?.description?.dropped ?? [];
+    return dropped.some(({ list }) => list.startsWith('operations'))
+      ? [{ signetId, why: 'unreadable' }]
+      : [];
+  });
   const reach = held.flatMap((credential, index): HeldReach[] => {
     const description = views[index]?.description;
     if (!description) return [];
@@ -119,8 +121,21 @@ const signets = (ids: readonly string[]) =>
   `${ids.length === 1 ? 'Signet' : 'Signets'} ${ids.join(', ')}`;
 const enrollAgain = 'kcp login --signet SIGNET_ID --token env';
 
-export const unreadMessage = (unread: readonly string[]) =>
-  `Kingdom didn't say everything ${signets(unread)} may do. Try again, or enroll again with ${enrollAgain}`;
+export function unreadMessage(unread: readonly Unread[]) {
+  const because = (why: Unread['why']) =>
+    unread.filter((item) => item.why === why).map(({ signetId }) => signetId);
+  const [unanswered, unreadable] = [because('unanswered'), because('unreadable')];
+  return [
+    ...(unanswered.length
+      ? [
+          `Kingdom didn't say what ${signets(unanswered)} may do. Try again, or enroll again with ${enrollAgain}`,
+        ]
+      : []),
+    ...(unreadable.length
+      ? [`This KCP can't read all that ${signets(unreadable)} may do. Update KCP`]
+      : []),
+  ].join('. ');
+}
 
 export const expiredMessage = (expired: readonly string[]) =>
   `${signets(expired)} expired on this machine and reached nothing. Enroll again with ${enrollAgain}`;
@@ -144,9 +159,13 @@ const whatFailed = (error: Error) => {
   return error.name === 'Error' ? error.message : "Kingdom's answer was cut off or unreadable";
 };
 
+/** Kingdom's codes for a provider that answered and refused. */
+const PROVIDER_REFUSED = /^provider_(access_denied|not_found|rate_limited)\b/;
+
 /** What to say of a call that was sent and failed: only a refusal is certain that nothing happened. */
 export const executionError = (error: Error, operation: string) =>
-  error instanceof SignetHttpError && error.status < 500
+  error instanceof SignetHttpError &&
+  (error.status < 500 || PROVIDER_REFUSED.test(error.detail ?? ''))
     ? error
     : Error(
         `${whatFailed(error)}. ${operation} may still have happened, so check before calling it again`,
@@ -182,7 +201,6 @@ export async function runCommand(input: {
   if (!parser) throw new NoOperationsError(command.family);
   await holdGrantedSignets(input.home, input.url).catch(() => []);
   const { reach, unread, expired } = await heldReach(input.home, input.url, input.holders);
-  if (expired.length) input.onNotice?.(expiredMessage(expired));
   const project = await projectSelection(input.cwd, command.family);
   const route = resolveRoute({
     family: command.family,
@@ -190,11 +208,17 @@ export async function runCommand(input: {
     ...(project ? { project } : {}),
     reachable: reach,
   });
+  if (route.status === 'ask' && expired.length && !unread.length)
+    throw Error(`${route.reason}. ${expiredMessage(expired)}`);
+  if (expired.length) input.onNotice?.(expiredMessage(expired));
   // An unread Signet may be the one that was meant, so only an exact choice is taken without it.
   const exact = route.status === 'resolved' && ['signet', 'integration'].includes(route.via);
   if (unread.length && !exact && route.status !== 'error')
     throw Error(
-      `Nothing was sent. ${unreadMessage(unread)}. -i chooses an integration it isn't on`,
+      [
+        `Nothing was sent. ${unreadMessage(unread)}. -i chooses an integration it isn't on`,
+        ...(route.status === 'ambiguous' ? [routeMessage(route)] : []),
+      ].join('\n'),
     );
   if (route.status !== 'resolved') throw new RouteError(route);
   // In the route's (sorted) order, so the pick and the listing never depend on directory order.
@@ -204,12 +228,21 @@ export async function runCommand(input: {
     ),
   );
   const resources = mergeResources(candidates.flatMap((item) => item.resources));
-  const parsed = parser(command.args, { binary: command.binary, resources });
+  // Another Signet may reach more of this integration; one chosen by name answers for itself.
+  const unseen =
+    route.via === 'signet'
+      ? unread.filter(({ signetId }) => route.signetIds.includes(signetId))
+      : unread;
+  const parsed = parser(command.args, {
+    binary: command.binary,
+    resources,
+    mayReachMore: unseen.length > 0,
+  });
   if (isRefused(parsed))
     throw Error(
       [
         `${command.binary}: ${parsed.refused}`,
-        ...(unread.length ? [unreadMessage(unread)] : []),
+        ...(unseen.length ? [unreadMessage(unseen)] : []),
       ].join('\n'),
     );
   const chosen = chooseSignet(candidates, parsed, command.family);
