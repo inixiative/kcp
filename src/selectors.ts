@@ -1,6 +1,7 @@
 import { findProvider } from '@inixiative/integrations/catalog/findProvider';
 import { providers } from '@inixiative/integrations/catalog/providers';
 import { providerSchema } from '@inixiative/integrations/contracts';
+import { findProviderOperation } from '@inixiative/integrations/operations/findProviderOperation';
 import type { OwnerRef } from '@inixiative/signet/contracts';
 import { z } from 'zod';
 
@@ -30,6 +31,28 @@ export function providerFamilyNamed(name: string | null | undefined): ProviderFa
   const family = provider.success ? findProvider(provider.data)?.integrationFamily : null;
   const parsed = providerFamilySchema.safeParse(family ?? name);
   return parsed.success ? parsed.data : null;
+}
+
+/**
+ * The integration a person named. A provider whose family has another with the same operations is
+ * refused: Kingdom names only the family, so nothing here could tell which one a call would reach.
+ */
+export function integrationNamed(name: string | undefined): ProviderFamily {
+  const family = providerFamilyNamed(name);
+  if (!family) throw new SelectorError(noIntegration(name));
+  const relatives = providers.filter((other) => providerFamilyNamed(other.key) === family);
+  const own = relatives.find(({ key }) => key === name);
+  const alike = relatives.find(
+    ({ key }) =>
+      own &&
+      key !== name &&
+      own.operations.some((operation) => findProviderOperation(key, operation.key)),
+  );
+  if (alike)
+    throw new SelectorError(
+      `${name} and ${alike.key} share operations, and KCP can't tell which an integration is. Say ${family}, and choose with -i`,
+    );
+  return family;
 }
 
 /** `kcp call <integration> <operation>`: any operation, with no CLI of its own to stand in for. */
@@ -158,8 +181,7 @@ export function parseCommand(argv: readonly string[]): ParsedCommand {
   if (!binary) throw new SelectorError('Name the CLI to run, for example: kcp railway logs');
   if (binary === 'git') throw new SelectorError(gitRefusal);
   if (binary === callBinary) {
-    const family = providerFamilyNamed(argv[index + 1]);
-    if (!family) throw new SelectorError(noIntegration(argv[index + 1]));
+    const family = integrationNamed(argv[index + 1]);
     return { selection: selectionFromIds(ids), binary, family, args: argv.slice(index + 2) };
   }
   const family = providerFamilyOf(binary);

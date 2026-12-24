@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SignetHolders, SignetHttpError } from '@inixiative/signet';
 import { grantedOperations } from '../src/call';
-import { heldReach, runCommand } from '../src/run';
+import { executionError, heldReach, runCommand } from '../src/run';
+import { integrationNamed } from '../src/selectors';
 import { holdSignet, id, orgOwner, tribe } from './fixtures';
 
 const url = 'http://127.0.0.1:1';
@@ -131,7 +132,7 @@ describe('a Signet Kingdom gave no answer for', () => {
   test('it may be the one that was meant, so nothing is sent', async () => {
     const { kcp, sent } = await machine(id(12));
     await expect(kcp('call', 'github', 'commits.read')).rejects.toThrow(
-      new RegExp(`what Signet ${id(12)} may do, so nothing was sent`),
+      /Nothing was sent.*000000000012 may do/,
     );
     expect(sent).toEqual([]);
   });
@@ -165,4 +166,47 @@ describe('kcp operations', () => {
     });
     expect(grantedOperations(reach, 'linear')).toHaveLength(1);
   });
+});
+
+test('a Signet that expired here blocks nothing, and the person hears how to enroll it again', async () => {
+  const { home, sent } = await machine();
+  const past = new Date(Date.now() - 1000).toISOString();
+  await holdSignet(home, url, { signetId: id(12), owner: orgOwner(tribe), idleExpiresAt: past });
+  const heard: string[] = [];
+  await runCommand({
+    argv: ['call', 'github', 'commits.read'],
+    home,
+    url,
+    cwd: home,
+    holders: holders(id(12)),
+    onNotice: (message) => heard.push(message),
+    execute: async (_file, request) => sent.push(request),
+  });
+  expect(sent).toHaveLength(1);
+  expect(heard.join()).toMatch(/000000000012 expired.*kcp login --signet/);
+});
+
+test('a name that could mean either of two integrations is refused', () => {
+  expect(integrationNamed('gmail')).toBe('google');
+  expect(integrationNamed('github')).toBe('github');
+  for (const name of ['githubUser', 'githubOrganization'])
+    expect(() => integrationNamed(name)).toThrow(/Say github, and choose with -i/);
+});
+
+test('a resource or an input given twice is refused, never the last one taken', async () => {
+  const { kcp, sent } = await machine();
+  const twice = kcp('call', 'github', 'pulls.read', '--on', id(21), '--on', id(22));
+  await expect(twice).rejects.toThrow(/once each/);
+  expect(sent).toEqual([]);
+});
+
+test('a call that failed after it was sent says so, unless Kingdom refused it', () => {
+  const refused = new SignetHttpError(403, 'Not granted');
+  expect(executionError(refused, 'pulls.create')).toBe(refused);
+  for (const error of [
+    new TypeError('socket closed'),
+    new SyntaxError('<'),
+    new SignetHttpError(502),
+  ])
+    expect(executionError(error, 'pulls.create').message).toMatch(/may still have happened/);
 });

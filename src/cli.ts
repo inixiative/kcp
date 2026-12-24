@@ -5,9 +5,9 @@ import { grantedOperations } from './call';
 import { defaultKingdomUrl, kcpHome, savedKingdomUrl } from './kingdom';
 import { fetchKingdomReach, formatMap, kingdomMap } from './kingdomReach';
 import { NoOperationsError } from './operations';
-import { heldReach, RouteError, runCommand, unreadMessage } from './run';
+import { expiredMessage, heldReach, RouteError, runCommand, unreadMessage } from './run';
 import { redactSecrets } from './secrets';
-import { noIntegration, providerFamilyNamed, SelectorError } from './selectors';
+import { integrationNamed, SelectorError } from './selectors';
 import {
   type EnrollCandidate,
   holdGrantedSignets,
@@ -131,16 +131,17 @@ export async function main(argv: readonly string[], env = process.env, io = term
     const url = defaultKingdomUrl(undefined, await savedKingdomUrl(home), env);
     if (command === 'operations') {
       const { positionals } = parseArgs({ args: [...rest], allowPositionals: true });
-      const [name] = positionals;
-      const family = providerFamilyNamed(name);
-      if (name !== undefined && !family) throw new SelectorError(noIntegration(name));
+      const [name, ...extra] = positionals;
+      if (extra.length) throw new SelectorError('kcp operations takes one integration');
+      const family = name === undefined ? undefined : integrationNamed(name);
       await holdGrantedSignets(home, url);
-      const { reach, unread } = await heldReach(home, url);
-      print(grantedOperations(reach, family ?? undefined));
-      if (unread.length) console.error(`${unreadMessage(unread)}, so this list may be short`);
+      const { reach, unread, expired } = await heldReach(home, url);
+      print(grantedOperations(reach, family));
+      if (expired.length) console.error(expiredMessage(expired));
+      if (unread.length) console.error(`This list may be short. ${unreadMessage(unread)}`);
       return unread.length ? 1 : 0;
     }
-    print(await runCommand({ argv, home, url, cwd: process.cwd() }));
+    print(await runCommand({ argv, home, url, cwd: process.cwd(), onNotice: console.error }));
     return 0;
   }
   const { values } = parseArgs({ args: [...rest], options: sessionOptions, strict: true });

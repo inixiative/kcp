@@ -37,3 +37,13 @@ export class NoOperationsError extends Error {
 
 export const isRefused = (parsed: ParsedOperation | RefusedOperation): parsed is RefusedOperation =>
   'refused' in parsed;
+
+/** Each resource once, with every operation the Signets holding it grant between them. */
+export function mergeResources(resources: readonly OperationResource[]): OperationResource[] {
+  const merged = new Map<string, OperationResource>();
+  for (const resource of resources) {
+    const operations = [...(merged.get(resource.id)?.operations ?? []), ...resource.operations];
+    merged.set(resource.id, { ...resource, operations: [...new Set(operations)] });
+  }
+  return [...merged.values()];
+}

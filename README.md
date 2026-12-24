@@ -28,7 +28,7 @@ bun add @inixiative/kcp
 For the steps below, an integration owner must already have issued you a Signet in Kingdom (or see `--request` under [Login modes](#login-modes)), and you need a Kingdom API token issued for your user in Kingdom (format `<environment>_<model>_<48 hex chars>`, where `<environment>` is the deployment such as `test` or `prod` and `<model>` is `user` for a user token). Enroll your Signets, inspect reachable owners and integrations, check held status, and clear local state when done:
 
 ```sh
-# 1. Enroll Signets issued to you on railway, github, vercel, or infisical (prompts [y/N])
+# 1. Enroll the Signets issued to you, on any integration (prompts [y/N])
 #    --token env reads KINGDOM_TOKEN; --token - reads stdin.
 export KINGDOM_TOKEN="<your-kingdom-api-token>"
 kcp login --token env
@@ -51,7 +51,7 @@ kcp logout
 
 `--name NAME` labels the enrollment, Signet request, or paired installation in Kingdom (default `KCP on <hostname>`).
 
-**`kcp login --token -|env [--yes] [--name NAME] [--url URL]`** authenticates as the user who owns the Kingdom API token. KCP selects active Signets issued directly to your user on `railway`, `github`, `vercel`, or `infisical` integrations that are not already held locally, lists them on stderr, and asks before enrolling:
+**`kcp login --token -|env [--yes] [--name NAME] [--url URL]`** authenticates as the user who owns the Kingdom API token. KCP selects active Signets issued directly to your user, on any integration, that are not already held locally, lists them on stderr, and asks before enrolling. `--yes` enrolls all of them:
 
 ```text
 Signets issued to you that KCP would enroll on this machine:
@@ -118,7 +118,7 @@ kcp call github pulls.read --on inixiative/kingdom --input '{"pullNumber":12}'
 kcp call linear issues.read --input '{"issueId":"WEB-12"}'
 ```
 
-- **`kcp operations [INTEGRATION]`** prints JSON: each operation, the resources it is granted `on`, and its `input` as JSON Schema. A list is cut at `limit`, 20 unless you ask for up to 50. Grants that are held rather than called, such as events and model logins, are left out.
+- **`kcp operations [INTEGRATION]`** (exits `1` when Kingdom didn't fully answer for a held Signet, since the list may be short) prints JSON: each operation, the resources it is granted `on`, and its `input` as JSON Schema. A list is cut at `limit`, 20 unless you ask for up to 50. Grants that are held rather than called, such as events and model logins, are left out.
 - **`kcp call <integration> <operation>`** makes one call and prints its result as JSON.
   - `--on` takes a resource's name or ID. Leave it out when the operation is granted on only one.
   - `--input` takes a JSON object with the operation's own fields. It cannot change the resource.
@@ -168,7 +168,7 @@ Commit `.foundry/kcp.json` in a git repository to set per-provider defaults for 
 }
 ```
 
-- `providers`: map from provider family (any integration `kcp call` takes, plus `vercel` and `infisical`) to a route object with at least one UUID key among `integrationId`, `organizationId`, `spaceId`, and `userId`. Unknown keys, unknown provider names, empty route objects, and non-UUID strings fail validation.
+- `providers`: map from provider family (`github`, `google`, `railway` and the like, not one provider inside a family such as `gmail`) to a route object with at least one UUID key among `integrationId`, `organizationId`, `spaceId`, and `userId`. Unknown keys, unknown provider names, empty route objects, and non-UUID strings fail validation.
 - Lookup boundary: walks upward from `cwd` to the first directory containing `.git`, returning the nearest `.foundry/kcp.json` inside that repository. Outside a git repo, or if the walk reaches `$HOME` or the filesystem root without finding `.git`, it returns `null` and reads nothing.
 
 ### Routing precedence
@@ -238,14 +238,14 @@ const held: (Reachable & SignetGrants)[] = [
     provider: 'railway',
     owner: acmeOwner,
     signetId: readSignetId,
-    grants: [{ operation: 'logs.read', resourceIds: [apiServiceId] }],
+    resources: [{ id: apiServiceId, operations: ['logs.read'] }],
   },
   {
     integrationId: railwayIntegrationId,
     provider: 'railway',
     owner: acmeOwner,
     signetId: statusSignetId,
-    grants: [{ operation: 'status.read', resourceIds: [apiServiceId] }],
+    resources: [{ id: apiServiceId, operations: ['status.read'] }],
   },
 ];
 
@@ -289,8 +289,8 @@ All value exports from `@inixiative/kcp`:
 | Selectors & owners | `parseCommand`, `selectionFromIds`, `ownerFromIds`, `ownerMatches`, `providerFamilyOf`, `providerFamilySchema`, `gitRefusal`, `SelectorError` |
 | Routing | `resolveRoute`, `chooseSignet` |
 | Project config | `findProjectFile`, `readProject`, `projectSelections`, `kcpProjectSchema`, `projectRouteSchema`, `projectFileName` |
-| Calls | `grantedOperations`, `operationInput`, `parseCall`, `providerFamilyNamed` |
-| Execution & parsers | `runCommand`, `heldReach`, `operationParsers`, `isRefused`, `routeMessage`, `RouteError`, `NoOperationsError` |
+| Calls | `grantedOperations`, `operationInput`, `parseCall`, `callBinary`, `integrationNamed`, `providerFamilyNamed`, `noIntegration` |
+| Execution & parsers | `runCommand`, `heldReach`, `mergeResources`, `unreadMessage`, `expiredMessage`, `executionError`, `operationParsers`, `isRefused`, `routeMessage`, `RouteError`, `NoOperationsError` |
 | Secret redaction | `redactSecrets` (scrubs `kingdom_*`, `signet_renew_*`, and `<environment>_<model>_<48 hex>` API tokens) |
 
 ## Environment variables
@@ -310,7 +310,7 @@ All value exports from `@inixiative/kcp`:
 
 ## Footprint and development
 
-**Footprint (`v0.4.0`):** 1,917 lines (73.2 KB) of production TypeScript across 13 files in `src/`; 1,721 lines (63.9 KB) across 9 files in `test/` (88 tests, 215 assertions across 8 test files). Direct dependencies: `@inixiative/integrations`, `@inixiative/signet`, and `zod` (zero peer dependencies).
+**Footprint (`v0.4.0`):** 1,979 lines (76.2 KB) of production TypeScript across 13 files in `src/`; 1,765 lines (65.7 KB) across 9 files in `test/` (92 tests, 227 assertions across 8 test files). Direct dependencies: `@inixiative/integrations`, `@inixiative/signet`, and `zod` (zero peer dependencies).
 
 ```sh
 bun install

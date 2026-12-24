@@ -5,7 +5,7 @@ import { findProviderOperation } from '@inixiative/integrations/operations/findP
 import { operationInputSchemaOf } from '@inixiative/integrations/operations/operationInputSchemaOf';
 import { accessInputSchema } from '@inixiative/signet/contracts';
 import { z } from 'zod';
-import type { OperationParser, OperationResource } from './operations';
+import { mergeResources, type OperationParser, type OperationResource } from './operations';
 import { type ProviderFamily, providerFamilyNamed } from './selectors';
 
 const named = (resources: readonly OperationResource[]) =>
@@ -15,7 +15,10 @@ const named = (resources: readonly OperationResource[]) =>
 export const parseCall: OperationParser = (args, { resources }) => {
   const { values, positionals } = parseArgs({
     args: [...args],
-    options: { on: { type: 'string' }, input: { type: 'string' } },
+    options: {
+      on: { type: 'string', multiple: true },
+      input: { type: 'string', multiple: true },
+    },
     allowPositionals: true,
   });
   const [operation, ...extra] = positionals;
@@ -23,22 +26,25 @@ export const parseCall: OperationParser = (args, { resources }) => {
   if (extra.length)
     return { refused: `${extra.join(' ')} is left over; an operation's input goes in --input` };
 
+  if ((values.on?.length ?? 0) > 1 || (values.input?.length ?? 0) > 1)
+    return { refused: '--on and --input are given once each' };
+  const [onto] = values.on ?? [];
+  const [json = '{}'] = values.input ?? [];
+
   const granted = resources.filter((resource) => resource.operations.includes(operation));
   if (!granted.length)
     return { refused: `no Signet held here grants ${operation}; kcp operations lists what does` };
   const on =
-    values.on !== undefined
-      ? granted.filter(({ id, name }) => id === values.on || name === values.on)
-      : granted;
+    onto !== undefined ? granted.filter(({ id, name }) => id === onto || name === onto) : granted;
   const [resource] = on;
   if (!resource)
     return {
-      refused: `${operation} is not granted on ${JSON.stringify(values.on)}. It is on:\n${named(granted)}`,
+      refused: `${operation} is not granted on ${JSON.stringify(onto)}. It is on:\n${named(granted)}`,
     };
   if (on.length > 1)
     return { refused: `${operation} is granted on several. Choose one:\n${named(on)}` };
 
-  const input = z.record(z.string(), z.unknown()).safeParse(jsonOf(values.input ?? '{}'));
+  const input = z.record(z.string(), z.unknown()).safeParse(jsonOf(json));
   if (!input.success)
     return { refused: `--input takes a JSON object, like --input '{"pullNumber":12}'` };
   return { operation, resourceId: resource.id, input: input.data };
@@ -86,25 +92,20 @@ export function grantedOperations(
   }[],
   family?: ProviderFamily,
 ): GrantedOperation[] {
-  const granted = new Map<string, GrantedOperation>();
-  for (const { integrationId, provider, resources } of reach)
-    for (const { id, name, operations } of resources)
-      for (const operation of operations) {
-        if (!provider || (family && provider !== family)) continue;
-        const input = operationInput(provider, operation);
-        if (!input) continue;
-        const key = `${integrationId} ${operation}`;
-        const found = granted.get(key) ?? {
-          integration: provider,
-          integrationId,
-          operation,
-          on: [],
-          input,
-        };
-        const on = found.on.some((resource) => resource.id === id)
-          ? found.on
-          : [...found.on, { id, name }];
-        granted.set(key, { ...found, on });
-      }
-  return [...granted.values()];
+  const integrations = Map.groupBy(
+    reach.filter(({ provider }) => provider && (!family || provider === family)),
+    ({ integrationId }) => integrationId,
+  );
+  return [...integrations].flatMap(([integrationId, held]) => {
+    const resources = mergeResources(held.flatMap((item) => item.resources));
+    const integration = held[0]?.provider ?? '';
+    return [...new Set(resources.flatMap(({ operations }) => operations))].flatMap((operation) => {
+      const input = operationInput(integration, operation);
+      if (!input) return [];
+      const on = resources
+        .filter(({ operations }) => operations.includes(operation))
+        .map(({ id, name }) => ({ id, name }));
+      return [{ integration, integrationId, operation, on, input }];
+    });
+  });
 }
