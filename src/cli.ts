@@ -33,7 +33,7 @@ export const usage = `KCP, the Kingdom CLI protocol
   kcp logout [--url URL]
   kcp status [--url URL]
   kcp map [--json] --token -|env [--url URL]
-  kcp hook claude <UserPromptSubmit|PostToolUse|SubagentStart>
+  kcp hook claude <UserPromptSubmit|PostToolUse> [--on RESOURCE]
 
   kcp operations [INTEGRATION]
   kcp [selectors] call <integration> <operation> [--on RESOURCE] [--input JSON]
@@ -238,9 +238,15 @@ const runDeviceTunnelUntilSignal = async (home: string, url: string) => {
 export async function main(argv: readonly string[], env = process.env, io = terminal) {
   const [command, ...rest] = argv;
   if (command === 'hook') {
-    const [harness, event] = rest;
+    const [harness, event, ...hookArgs] = rest;
     if (harness !== 'claude' || !isClaudeHookEvent(event)) return 0;
-    const output = await runClaudeHook(event, { env, readStdin: io.readStdin });
+    const onIndex = hookArgs.indexOf('--on');
+    const resourceId = onIndex >= 0 ? hookArgs[onIndex + 1] : undefined;
+    const output = await runClaudeHook(event, {
+      env,
+      ...(resourceId ? { resourceId } : {}),
+      readStdin: io.readStdin,
+    });
     if (output) console.log(JSON.stringify(output));
     return 0;
   }
@@ -393,5 +399,13 @@ export async function runCli(argv = process.argv.slice(2)) {
         : 'kcp failed; check the Kingdom address and KCP_HOME';
     console.error(redactSecrets(message));
     process.exitCode = 1;
+  } finally {
+    if (argv[0] === 'hook') {
+      const code = typeof process.exitCode === 'number' ? process.exitCode : 0;
+      await new Promise<void>((resolve) => {
+        process.stdout.write('', () => resolve());
+      });
+      process.exit(code);
+    }
   }
 }

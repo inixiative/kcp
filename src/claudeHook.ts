@@ -5,20 +5,42 @@ import {
   chorusResourceKind,
 } from '@inixiative/integrations/contracts';
 import { SignetClient } from '@inixiative/signet';
+import { accessInputSchema } from '@inixiative/signet/contracts';
 import { defaultKingdomUrl, kcpHome, savedKingdomUrl } from './kingdom';
 import { type HeldReach, heldReach } from './run';
 
-export const CLAUDE_HOOK_EVENTS = ['UserPromptSubmit', 'PostToolUse', 'SubagentStart'] as const;
+export const CLAUDE_HOOK_EVENTS = ['UserPromptSubmit', 'PostToolUse'] as const;
 export type ClaudeHookEvent = (typeof CLAUDE_HOOK_EVENTS)[number];
 
-const MUTATING_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'Bash']);
-const DEFAULT_ADVISE_TIMEOUT_MS = 12_000;
-const DEFAULT_GUARD_TIMEOUT_MS = 6_000;
+const MUTATING_TOOLS = ['Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'Bash'] as const;
+const MUTATING_TOOL_SET = new Set<string>(MUTATING_TOOLS);
+const ADVISE_BUDGET_MS = 12_000;
+const GUARD_BUDGET_MS = 7_000;
+const MIN_STAGE_TIMEOUT_MS = 500;
+const MIN_CHORUS_DEADLINE_MS = 1_000;
+const MAX_FILE_PATH_CHARS = 1_024;
+const MAX_SUMMARY_CHARS = 3_900;
+const MAX_DETAIL_CHARS = 16_000;
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const MANAGED_KCP_HOOK_RE = /\bhook claude (?:UserPromptSubmit|PostToolUse|SubagentStart)\b/;
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+const nonEmptyText = (value: unknown): string | undefined =>
+  typeof value === 'string' && value.trim().length > 0 ? value.trim() : undefined;
 
 export const isClaudeHookEvent = (value: string | undefined): value is ClaudeHookEvent =>
   value !== undefined && (CLAUDE_HOOK_EVENTS as readonly string[]).includes(value);
 
-const hookCommandFor = (event: ClaudeHookEvent): string => `kcp hook claude ${event}`;
+const hookCommandFor = (event: ClaudeHookEvent, chorusResourceId?: string): string => {
+  const safeResourceId =
+    chorusResourceId && UUID_RE.test(chorusResourceId) ? chorusResourceId : undefined;
+  return safeResourceId
+    ? `kcp hook claude ${event} --on ${safeResourceId}`
+    : `kcp hook claude ${event}`;
+};
 
 type HookCommandEntry = {
   readonly type: 'command';
@@ -31,131 +53,179 @@ type HookMatcherEntry = {
   readonly hooks: readonly HookCommandEntry[];
 };
 
-const CLAUDE_HOOK_SPECS: Readonly<Record<ClaudeHookEvent, HookMatcherEntry>> = {
-  UserPromptSubmit: {
-    hooks: [{ type: 'command', command: hookCommandFor('UserPromptSubmit'), timeout: 15 }],
-  },
-  PostToolUse: {
-    matcher: 'Edit|Write|MultiEdit|NotebookEdit|Bash',
-    hooks: [{ type: 'command', command: hookCommandFor('PostToolUse'), timeout: 10 }],
-  },
-  SubagentStart: {
-    hooks: [{ type: 'command', command: hookCommandFor('SubagentStart'), timeout: 10 }],
-  },
+const claudeHookSpecFor = (event: ClaudeHookEvent, chorusResourceId?: string): HookMatcherEntry =>
+  event === 'PostToolUse'
+    ? {
+        matcher: MUTATING_TOOLS.join('|'),
+        hooks: [
+          {
+            type: 'command',
+            command: hookCommandFor('PostToolUse', chorusResourceId),
+            timeout: 10,
+          },
+        ],
+      }
+    : {
+        hooks: [
+          {
+            type: 'command',
+            command: hookCommandFor('UserPromptSubmit', chorusResourceId),
+            timeout: 15,
+          },
+        ],
+      };
+
+const isManagedKcpHookItem = (item: unknown): boolean =>
+  isRecord(item) && typeof item.command === 'string' && MANAGED_KCP_HOOK_RE.test(item.command);
+
+const stripManagedHookItems = (entries: readonly unknown[]): unknown[] => {
+  const preserved: unknown[] = [];
+  for (const entry of entries) {
+    if (!isRecord(entry) || !Array.isArray(entry.hooks)) {
+      preserved.push(entry);
+      continue;
+    }
+    const remaining = entry.hooks.filter((item) => !isManagedKcpHookItem(item));
+    if (remaining.length === entry.hooks.length) {
+      preserved.push(entry);
+    } else if (remaining.length > 0) {
+      preserved.push({ ...entry, hooks: remaining });
+    }
+  }
+  return preserved;
 };
 
-const isManagedKcpHookBlock = (entry: unknown, command: string): boolean => {
-  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return false;
-  const hooks = (entry as { hooks?: unknown }).hooks;
-  if (!Array.isArray(hooks)) return false;
-  return hooks.some(
-    (item) =>
-      typeof item === 'object' &&
-      item !== null &&
-      (item as { command?: unknown }).command === command,
-  );
-};
+export type MergeClaudeHooksResult =
+  | { readonly ok: true; readonly hooks: Record<string, unknown> }
+  | { readonly ok: false; readonly message: string };
 
 /**
- * Idempotently merges KCP's push-hook entries into Claude Code's `hooks` settings object,
- * preserving all user-defined hooks while deduplicating any existing `kcp hook claude <event>` block.
+ * Merges KCP push-hook blocks into a Claude Code `hooks` object while preserving user hooks
+ * (including hooks co-located in the same matcher block) and refusing malformed hook config.
  */
-export function mergeClaudeCodeHooks(existing: unknown): Record<string, unknown> {
-  const base =
-    existing && typeof existing === 'object' && !Array.isArray(existing)
-      ? { ...(existing as Record<string, unknown>) }
-      : {};
-  for (const event of CLAUDE_HOOK_EVENTS) {
-    const command = hookCommandFor(event);
-    const currentList = Array.isArray(base[event]) ? base[event] : [];
-    const preserved = currentList.filter((entry) => !isManagedKcpHookBlock(entry, command));
-    base[event] = [...preserved, CLAUDE_HOOK_SPECS[event]];
+export function mergeClaudeCodeHooks(
+  existing: unknown,
+  chorusResourceId?: string,
+): MergeClaudeHooksResult {
+  if (existing !== undefined && !isRecord(existing)) {
+    return { ok: false, message: 'Existing Claude Code `hooks` field must be a JSON object.' };
   }
-  return base;
+  const base: Record<string, unknown> = existing ? { ...existing } : {};
+
+  // Clean up any legacy KCP SubagentStart hook block if a prior version installed one.
+  if (base.SubagentStart !== undefined) {
+    if (!Array.isArray(base.SubagentStart)) {
+      return {
+        ok: false,
+        message: 'Existing Claude Code `hooks.SubagentStart` field must be a JSON array.',
+      };
+    }
+    const cleaned = stripManagedHookItems(base.SubagentStart);
+    if (cleaned.length > 0) {
+      base.SubagentStart = cleaned;
+    } else {
+      delete base.SubagentStart;
+    }
+  }
+
+  for (const event of CLAUDE_HOOK_EVENTS) {
+    const current = base[event];
+    if (current !== undefined && !Array.isArray(current)) {
+      return {
+        ok: false,
+        message: `Existing Claude Code \`hooks.${event}\` field must be a JSON array.`,
+      };
+    }
+    const preserved = current ? stripManagedHookItems(current) : [];
+    base[event] = [...preserved, claudeHookSpecFor(event, chorusResourceId)];
+  }
+  return { ok: true, hooks: base };
 }
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
-
-const nonEmptyText = (value: unknown): string | undefined =>
-  typeof value === 'string' && value.trim().length > 0 ? value.trim() : undefined;
-
-const boundedTimeoutMs = (env: Record<string, string | undefined>, fallback: number): number => {
-  const raw = env.KCP_HOOK_TIMEOUT_MS?.trim();
-  if (!raw) return fallback;
-  const parsed = Number.parseInt(raw, 10);
-  return Number.isFinite(parsed) && parsed >= 1_000 && parsed <= 30_000 ? parsed : fallback;
+export type HookCallSpec = {
+  readonly operation: 'chorus.advise' | 'chorus.guard';
+  readonly input: Record<string, unknown>;
+  readonly budgetMs: number;
 };
 
-type HookCallSpec = {
-  readonly operation: 'chorus.advise' | 'chorus.guard' | 'chorus.brief';
-  readonly input: Record<string, unknown>;
-  readonly timeoutMs: number;
+const extractToolDetail = (toolInput: Record<string, unknown>): string | undefined => {
+  const parts: string[] = [];
+  const command = nonEmptyText(toolInput.command);
+  if (command) parts.push(command);
+  const oldStr = nonEmptyText(toolInput.old_string);
+  const newStr = nonEmptyText(toolInput.new_string);
+  if (oldStr || newStr) {
+    if (oldStr) parts.push(`--- before\n${oldStr}`);
+    if (newStr) parts.push(`+++ after\n${newStr}`);
+  }
+  const content = nonEmptyText(toolInput.content) ?? nonEmptyText(toolInput.new_source);
+  if (content) parts.push(content);
+  if (Array.isArray(toolInput.edits)) {
+    for (const edit of toolInput.edits) {
+      if (!isRecord(edit)) continue;
+      const before = nonEmptyText(edit.old_string);
+      const after = nonEmptyText(edit.new_string);
+      if (before) parts.push(`--- before\n${before}`);
+      if (after) parts.push(`+++ after\n${after}`);
+    }
+  }
+  if (!parts.length) return undefined;
+  return parts.join('\n').slice(0, MAX_DETAIL_CHARS);
 };
 
 const summarizeToolInput = (
   tool: string,
   toolInput: unknown,
-): { filePath?: string; summary: string } => {
+): { filePath?: string; summary: string; detail?: string } => {
   if (!isRecord(toolInput)) return { summary: tool };
-  const filePath =
+  const rawFilePath =
     nonEmptyText(toolInput.file_path) ??
     nonEmptyText(toolInput.filePath) ??
     nonEmptyText(toolInput.notebook_path) ??
     nonEmptyText(toolInput.path);
+  const filePath = rawFilePath?.slice(0, MAX_FILE_PATH_CHARS);
   const command = nonEmptyText(toolInput.command);
-  if (command) {
-    return {
-      ...(filePath ? { filePath } : {}),
-      summary: `${tool}: ${command}`.slice(0, 3_900),
-    };
-  }
+  const detail = extractToolDetail(toolInput);
+  const summary = command
+    ? `${tool}: ${command}`.slice(0, MAX_SUMMARY_CHARS)
+    : filePath
+      ? `${tool} ${filePath}`.slice(0, MAX_SUMMARY_CHARS)
+      : tool;
   return {
     ...(filePath ? { filePath } : {}),
-    summary: filePath ? `${tool} ${filePath}`.slice(0, 3_900) : tool,
+    summary,
+    ...(detail ? { detail } : {}),
   };
 };
 
-export function buildClaudeHookCall(
-  event: ClaudeHookEvent,
-  payload: unknown,
-  env: Record<string, string | undefined>,
-): HookCallSpec | null {
+export function buildClaudeHookCall(event: ClaudeHookEvent, payload: unknown): HookCallSpec | null {
   if (!isRecord(payload)) return null;
   if (event === 'UserPromptSubmit') {
     const prompt = nonEmptyText(payload.prompt);
     if (!prompt) return null;
-    const timeoutMs = boundedTimeoutMs(env, DEFAULT_ADVISE_TIMEOUT_MS);
     return {
       operation: 'chorus.advise',
-      timeoutMs,
-      input: { moment: prompt.slice(0, chorusMomentLimit), deadlineMs: timeoutMs },
+      budgetMs: ADVISE_BUDGET_MS,
+      input: { moment: prompt.slice(0, chorusMomentLimit) },
     };
   }
-  if (event === 'PostToolUse') {
-    const tool = nonEmptyText(payload.tool_name);
-    if (!tool || !MUTATING_TOOLS.has(tool)) return null;
-    const { filePath, summary } = summarizeToolInput(tool, payload.tool_input);
-    const timeoutMs = boundedTimeoutMs(env, DEFAULT_GUARD_TIMEOUT_MS);
-    return {
-      operation: 'chorus.guard',
-      timeoutMs,
-      input: {
-        observations: [{ callIndex: 0, tool, ...(filePath ? { filePath } : {}), summary }],
-        deadlineMs: timeoutMs,
-      },
-    };
-  }
-  const brief =
-    nonEmptyText(payload.prompt) ??
-    nonEmptyText(payload.description) ??
-    nonEmptyText(payload.agent_type);
-  if (!brief) return null;
-  const timeoutMs = boundedTimeoutMs(env, DEFAULT_GUARD_TIMEOUT_MS);
+  const tool = nonEmptyText(payload.tool_name);
+  if (!tool || !MUTATING_TOOL_SET.has(tool)) return null;
+  const { filePath, summary, detail } = summarizeToolInput(tool, payload.tool_input);
   return {
-    operation: 'chorus.brief',
-    timeoutMs,
-    input: { moment: brief.slice(0, chorusMomentLimit), deadlineMs: timeoutMs },
+    operation: 'chorus.guard',
+    budgetMs: GUARD_BUDGET_MS,
+    input: {
+      observations: [
+        {
+          callIndex: 0,
+          tool,
+          ...(filePath ? { filePath } : {}),
+          summary,
+          ...(detail ? { detail } : {}),
+        },
+      ],
+    },
   };
 }
 
@@ -177,9 +247,8 @@ export function formatClaudeHookContext(
     (entry) => entry.outcome === 'spoke' && entry.snippets.length > 0,
   );
   if (!spoken.length) return null;
-  const header = operation === 'chorus.brief' ? '[Chorus Brief]' : '[Chorus Wardens]';
   const lines = spoken.map((entry) => `- [${entry.domain}]: ${entry.snippets.join(' ')}`);
-  return `${header}\n${lines.join('\n')}`;
+  return `[Chorus Wardens]\n${lines.join('\n')}`;
 }
 
 export type ResolvedChorusTarget = {
@@ -188,28 +257,35 @@ export type ResolvedChorusTarget = {
   readonly resourceId: string;
 };
 
+/**
+ * Selects the Chorus resource to call, deduplicating multiple Signets that grant the same
+ * resource so holding more than one Signet on one Chorus never looks ambiguous.
+ */
 export function selectChorusTarget(
   reach: readonly HeldReach[],
   operation: HookCallSpec['operation'],
   preferredResourceId?: string,
 ): ResolvedChorusTarget | null {
-  const candidates: ResolvedChorusTarget[] = [];
-  for (const entry of reach) {
+  const byResourceId = new Map<string, ResolvedChorusTarget>();
+  const sortedReach = [...reach].sort((a, b) => a.signetId.localeCompare(b.signetId));
+  for (const entry of sortedReach) {
     for (const resource of entry.resources) {
       if (resource.kind !== chorusResourceKind || !resource.operations.includes(operation))
         continue;
-      candidates.push({
-        credentialFile: entry.credentialFile,
-        integrationId: entry.integrationId,
-        resourceId: resource.id,
-      });
+      if (!byResourceId.has(resource.id)) {
+        byResourceId.set(resource.id, {
+          credentialFile: entry.credentialFile,
+          integrationId: entry.integrationId,
+          resourceId: resource.id,
+        });
+      }
     }
   }
-  if (!candidates.length) return null;
+  if (!byResourceId.size) return null;
   if (preferredResourceId) {
-    return candidates.find((candidate) => candidate.resourceId === preferredResourceId) ?? null;
+    return byResourceId.get(preferredResourceId) ?? null;
   }
-  return candidates.length === 1 ? (candidates[0] ?? null) : null;
+  return byResourceId.size === 1 ? ([...byResourceId.values()][0] ?? null) : null;
 }
 
 export type ClaudeHookOutput = {
@@ -221,15 +297,24 @@ export type ClaudeHookOutput = {
 
 export type ClaudeHookDeps = {
   readonly env?: Record<string, string | undefined>;
+  readonly resourceId?: string;
+  readonly budgetMs?: number;
   readonly readStdin?: () => Promise<string>;
   readonly resolveTarget?: (
     operation: HookCallSpec['operation'],
     env: Record<string, string | undefined>,
+    remainingMs: number,
+    preferredResourceId?: string,
   ) => Promise<ResolvedChorusTarget | null>;
-  readonly executeChorus?: (target: ResolvedChorusTarget, spec: HookCallSpec) => Promise<unknown>;
+  readonly executeChorus?: (
+    target: ResolvedChorusTarget,
+    spec: HookCallSpec,
+    remainingMs: number,
+  ) => Promise<unknown>;
 };
 
 const withTimeout = async <T>(promise: Promise<T>, timeoutMs: number): Promise<T | null> => {
+  if (timeoutMs <= 0) return null;
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
@@ -246,51 +331,90 @@ const withTimeout = async <T>(promise: Promise<T>, timeoutMs: number): Promise<T
 const defaultResolveTarget = async (
   operation: HookCallSpec['operation'],
   env: Record<string, string | undefined>,
+  remainingMs: number,
+  preferredResourceId?: string,
 ): Promise<ResolvedChorusTarget | null> => {
   const home = kcpHome(env);
   const url = defaultKingdomUrl(undefined, await savedKingdomUrl(home), env);
-  const { reach } = await heldReach(home, url);
-  return selectChorusTarget(reach, operation, env.KINGDOM_CHORUS_RESOURCE_ID?.trim() || undefined);
+  const { reach } = await heldReach(
+    home,
+    url,
+    undefined,
+    Math.max(MIN_STAGE_TIMEOUT_MS, remainingMs),
+  );
+  return selectChorusTarget(
+    reach,
+    operation,
+    preferredResourceId ?? (env.KINGDOM_CHORUS_RESOURCE_ID?.trim() || undefined),
+  );
 };
 
 const defaultExecuteChorus = async (
   target: ResolvedChorusTarget,
   spec: HookCallSpec,
+  remainingMs: number,
 ): Promise<unknown> => {
-  const client = await SignetClient.fromFile(target.credentialFile);
-  const response = await client.execute({
-    integrationId: target.integrationId,
-    operation: spec.operation,
-    input: { resourceId: target.resourceId, ...spec.input },
+  const parsedInput = accessInputSchema.safeParse({
+    ...spec.input,
+    resourceId: target.resourceId,
+    deadlineMs: Math.max(MIN_CHORUS_DEADLINE_MS, remainingMs),
   });
+  if (!parsedInput.success) return null;
+  const client = await SignetClient.fromFile(target.credentialFile);
+  const response = await client.execute(
+    {
+      integrationId: target.integrationId,
+      operation: spec.operation,
+      input: parsedInput.data,
+    },
+    { timeoutMs: Math.max(MIN_STAGE_TIMEOUT_MS, remainingMs) },
+  );
   return response.result;
 };
 
 /**
- * Runs one Claude Code push hook (`UserPromptSubmit`, `PostToolUse`, `SubagentStart`).
- * Always self-opts-out in <1ms when Foundry ACP is active (`FOUNDRY_ACP_ACTIVE=1`), and always
- * fails open on missing Signet, timeout, or transport errors so Claude Code is never blocked.
+ * Runs one Claude Code push hook (`UserPromptSubmit` or `PostToolUse`) under a single shared
+ * wall-clock budget, opting out immediately under Foundry ACP (`FOUNDRY_ACP_ACTIVE=1`) and
+ * failing open on any missing Signet, timeout, or transport error.
  */
 export async function runClaudeHook(
   event: ClaudeHookEvent,
   deps: ClaudeHookDeps = {},
 ): Promise<ClaudeHookOutput | null> {
   const env = deps.env ?? process.env;
-  if (env.FOUNDRY_ACP_ACTIVE === '1' || env.FOUNDRY_HOOK_BYPASS === '1') return null;
+  if (env.FOUNDRY_ACP_ACTIVE === '1') return null;
+
+  const totalBudgetMs =
+    deps.budgetMs ?? (event === 'UserPromptSubmit' ? ADVISE_BUDGET_MS : GUARD_BUDGET_MS);
+  const deadlineAt = Date.now() + totalBudgetMs;
+  const remaining = () => deadlineAt - Date.now();
 
   try {
-    const rawStdin = deps.readStdin ? await deps.readStdin() : '';
-    if (!rawStdin.trim()) return null;
+    const rawStdin = deps.readStdin ? await withTimeout(deps.readStdin(), remaining()) : '';
+    if (!rawStdin?.trim()) return null;
     const payload: unknown = JSON.parse(rawStdin);
-    const spec = buildClaudeHookCall(event, payload, env);
+    const spec = buildClaudeHookCall(event, payload);
     if (!spec) return null;
 
+    const preferredResourceId =
+      deps.resourceId?.trim() || env.KINGDOM_CHORUS_RESOURCE_ID?.trim() || undefined;
     const resolveTarget = deps.resolveTarget ?? defaultResolveTarget;
     const executeChorus = deps.executeChorus ?? defaultExecuteChorus;
-    const target = await withTimeout(resolveTarget(spec.operation, env), spec.timeoutMs);
+
+    const resolveRemaining = remaining();
+    if (resolveRemaining <= 0) return null;
+    const target = await withTimeout(
+      resolveTarget(spec.operation, env, resolveRemaining, preferredResourceId),
+      resolveRemaining,
+    );
     if (!target) return null;
 
-    const result = await withTimeout(executeChorus(target, spec), spec.timeoutMs);
+    const executeRemaining = remaining();
+    if (executeRemaining <= 0) return null;
+    const result = await withTimeout(
+      executeChorus(target, spec, executeRemaining),
+      executeRemaining,
+    );
     if (!result) return null;
 
     const additionalContext = formatClaudeHookContext(spec.operation, result);
@@ -301,13 +425,7 @@ export async function runClaudeHook(
         additionalContext,
       },
     };
-  } catch (error) {
-    if (env.KCP_HOOK_DEBUG === '1') {
-      console.error(
-        `kcp hook claude ${event} skipped:`,
-        error instanceof Error ? error.message : String(error),
-      );
-    }
+  } catch {
     return null;
   }
 }
