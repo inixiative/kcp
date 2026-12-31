@@ -1,4 +1,5 @@
 export * from './call';
+export * from './deviceOps';
 export * from './kingdom';
 export * from './kingdomReach';
 export * from './operations';
@@ -9,3 +10,4 @@ export * from './run';
 export * from './secrets';
 export * from './selectors';
 export * from './session';
+export * from './tunnel';

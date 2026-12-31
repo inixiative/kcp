@@ -1,4 +1,6 @@
-#!/usr/bin/env bun
+#!/usr/bin/env node
+import { spawn } from 'node:child_process';
+import { createInterface } from 'node:readline/promises';
 import { parseArgs } from 'node:util';
 import { heldCredentials, installationPaths, SignetHttpError } from '@inixiative/signet';
 import { grantedOperations } from './call';
@@ -14,12 +16,16 @@ import {
   loginWithSignet,
   loginWithToken,
   logout,
+  pairedInstallation,
   pairKcp,
   status,
 } from './session';
+import { connectDeviceTunnel, type TunnelEvent } from './tunnel';
 
-export const usage = `KCP, the Kingdom CLI proxy
+export const usage = `KCP, the Kingdom CLI protocol
 
+  kcp setup [--code CODE] [--url URL] [--name NAME] [--organization SLUG|ID] [--no-open]
+  kcp connect [--url URL]
   kcp login [--url URL] [--name NAME] [--organization SLUG|ID] [--no-open]
   kcp login --token -|env [--signet SIGNET_ID | --yes] [--url URL]
   kcp login --token -|env --request -i INTEGRATION_ID --operation OP [--operation OP…]
@@ -36,6 +42,8 @@ export const usage = `KCP, the Kingdom CLI proxy
     -s SPACE -u USER    space membership
     --signet SIGNET_ID  that exact grant
 
+  kcp setup pairs this computer with Kingdom (auto-linking to Setup when --code is passed) and
+  keeps a live InstallationSocket tunnel open for Signet-admitted setup actions until you exit.
   kcp operations prints every call this machine's Signets grant, where each may go and the input
   it takes. kcp call makes one, on any integration: Kingdom runs it and holds the credential.
 
@@ -43,12 +51,12 @@ export const usage = `KCP, the Kingdom CLI proxy
   argument. It is for Kingdom's own API (login, map), never a selector: integrations run only
   through Signets. Without --signet, login --token lists the Signets it would enroll and asks
   first; --yes accepts them when nothing can ask.
-  git runs locally through KCP's git credential helper, which isn't built yet.
   The Kingdom is --url, else KINGDOM_URL, else the last login, else hosted production.
   Keys and Signets live in KCP_HOME (default ~/.kcp).`;
 
 const sessionOptions = {
   url: { type: 'string' },
+  code: { type: 'string' },
   token: { type: 'string' },
   signet: { type: 'string' },
   name: { type: 'string' },
@@ -68,14 +76,39 @@ export type Terminal = {
   interactive: boolean;
 };
 
+const readNodeStdin = async (): Promise<string> => {
+  const chunks: Buffer[] = [];
+  for await (const chunk of process.stdin) {
+    chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : (chunk as Buffer));
+  }
+  return Buffer.concat(chunks).toString('utf8');
+};
+
 const terminal: Terminal = {
-  readStdin: () => Bun.stdin.text(),
+  readStdin: readNodeStdin,
   ask: async (question) => {
-    process.stderr.write(question);
-    for await (const line of console) return line;
-    return null;
+    const rl = createInterface({ input: process.stdin, output: process.stderr });
+    try {
+      return await rl.question(question);
+    } catch {
+      return null;
+    } finally {
+      rl.close();
+    }
   },
   interactive: Boolean(process.stdin.isTTY),
+};
+
+const openInBrowser = (url: string) => {
+  const opener =
+    process.platform === 'darwin' ? 'open' : process.platform === 'linux' ? 'xdg-open' : null;
+  if (!opener) return;
+  try {
+    const child = spawn(opener, [url], { stdio: 'ignore', detached: true });
+    child.unref();
+  } catch {
+    // Non-fatal: the review link is already printed in stderr.
+  }
 };
 
 /**
@@ -120,6 +153,56 @@ const confirmEnrollment =
 
 const print = (value: unknown) => console.log(JSON.stringify(value, null, 2));
 
+const logTunnelEvent = (event: TunnelEvent) => {
+  switch (event.kind) {
+    case 'connected':
+      console.error(`Connected KCP device tunnel to ${event.url}. Press Ctrl+C to exit.`);
+      break;
+    case 'operation.start':
+      console.error(`→ Running ${event.operation} (${event.requestId.slice(0, 8)})…`);
+      break;
+    case 'operation.done':
+      console.error(
+        event.ok
+          ? `✓ Completed ${event.operation} (${event.requestId.slice(0, 8)})`
+          : `✗ Refused ${event.operation} (${event.refusal ?? 'failed'})`,
+      );
+      break;
+    case 'disconnected':
+      console.error('Connection lost; reconnecting…');
+      break;
+    case 'revoked':
+      console.error('This KCP device was revoked in Kingdom; exiting.');
+      break;
+    default:
+      break;
+  }
+};
+
+const runDeviceTunnelUntilSignal = async (home: string, url: string) => {
+  const controller = new AbortController();
+  const stop = () => controller.abort();
+  process.once('SIGINT', stop);
+  process.once('SIGTERM', stop);
+  try {
+    const result = await connectDeviceTunnel({
+      home,
+      url,
+      cwd: process.cwd(),
+      signal: controller.signal,
+      onEvent: logTunnelEvent,
+      onError: (error) =>
+        console.error(
+          `KCP tunnel notice: ${error instanceof Error ? error.message : String(error)}`,
+        ),
+    });
+    return result.reason === 'revoked' ? 1 : 0;
+  } finally {
+    process.off('SIGINT', stop);
+    process.off('SIGTERM', stop);
+  }
+};
+
 export async function main(argv: readonly string[], env = process.env, io = terminal) {
   const [command, ...rest] = argv;
   if (!command || command === 'help' || command === '--help' || command === '-h') {
@@ -127,7 +210,7 @@ export async function main(argv: readonly string[], env = process.env, io = term
     return command ? 0 : 1;
   }
   const home = kcpHome(env);
-  if (!['login', 'logout', 'status', 'map'].includes(command)) {
+  if (!['login', 'logout', 'status', 'map', 'setup', 'connect'].includes(command)) {
     const url = defaultKingdomUrl(undefined, await savedKingdomUrl(home), env);
     if (command === 'operations') {
       const { positionals } = parseArgs({ args: [...rest], allowPositionals: true });
@@ -147,6 +230,45 @@ export async function main(argv: readonly string[], env = process.env, io = term
   const { values } = parseArgs({ args: [...rest], options: sessionOptions, strict: true });
   const url = defaultKingdomUrl(values.url, await savedKingdomUrl(home), env);
   const token = await apiToken(values.token, env, io);
+
+  if (command === 'setup') {
+    const existing = await pairedInstallation(home, url);
+    if (!existing || values.code) {
+      await pairKcp({
+        home,
+        url,
+        ...(values.name ? { name: values.name } : {}),
+        ...(values.organization ? { organization: values.organization } : {}),
+        ...(values.code ? { setupCode: values.code } : {}),
+        onReview: ({ review, reviewCode, expiresAt }) => {
+          if (values.code) {
+            console.error(
+              `Sent connection request to your open Setup page (code ${reviewCode}). Approve it in Kingdom.`,
+            );
+          } else {
+            console.error(`Approve this KCP in Kingdom: ${review}`);
+            console.error(
+              `Confirm the review code matches: ${reviewCode} (expires ${new Date(expiresAt).toLocaleTimeString()})`,
+            );
+            if (!values['no-open']) openInBrowser(review);
+          }
+          console.error('Waiting for approval…');
+        },
+        onWaiting: (message) => console.error(`Still waiting: ${message}`),
+      });
+    }
+    return runDeviceTunnelUntilSignal(home, url);
+  }
+
+  if (command === 'connect') {
+    if (!(await pairedInstallation(home, url))) {
+      throw Error(
+        'This machine is not paired with Kingdom yet. Run `kcp setup` or `kcp login` first.',
+      );
+    }
+    return runDeviceTunnelUntilSignal(home, url);
+  }
+
   if (command === 'login') {
     if (values.signet) {
       print(
@@ -185,13 +307,13 @@ export async function main(argv: readonly string[], env = process.env, io = term
         url,
         ...(values.name ? { name: values.name } : {}),
         ...(values.organization ? { organization: values.organization } : {}),
+        ...(values.code ? { setupCode: values.code } : {}),
         onReview: ({ review, reviewCode, expiresAt }) => {
           console.error(`Approve this KCP in Kingdom: ${review}`);
           console.error(
             `Confirm the review code matches: ${reviewCode} (expires ${new Date(expiresAt).toLocaleTimeString()})`,
           );
-          if (!values['no-open'] && process.platform === 'darwin')
-            Bun.spawn(['open', review], { stdout: 'ignore', stderr: 'ignore' });
+          if (!values['no-open']) openInBrowser(review);
           console.error('Waiting for approval…');
         },
         onWaiting: (message) => console.error(`Still waiting: ${message}`),
@@ -237,21 +359,21 @@ export async function main(argv: readonly string[], env = process.env, io = term
 
 const operatorErrors = [SelectorError, RouteError, NoOperationsError, SignetHttpError];
 
-if (import.meta.main)
-  main(Bun.argv.slice(2)).then(
-    (code) => {
-      process.exitCode = code;
-    },
-    (error: unknown) => {
-      const message =
-        error instanceof Error &&
-        (error.name === 'Error' ||
-          // A flag `parseArgs` doesn't know, named in its message.
-          ('code' in error && String(error.code).startsWith('ERR_PARSE_ARGS')) ||
-          operatorErrors.some((type) => error instanceof type))
-          ? error.message
-          : 'kcp failed; check the Kingdom address and KCP_HOME';
-      console.error(redactSecrets(message));
-      process.exitCode = 1;
-    },
-  );
+export async function runCli(argv = process.argv.slice(2)) {
+  try {
+    process.exitCode = await main(argv);
+  } catch (error: unknown) {
+    const message =
+      error instanceof Error &&
+      (error.name === 'Error' ||
+        // A flag `parseArgs` doesn't know, named in its message.
+        ('code' in error && String(error.code).startsWith('ERR_PARSE_ARGS')) ||
+        operatorErrors.some((type) => error instanceof type))
+        ? error.message
+        : 'kcp failed; check the Kingdom address and KCP_HOME';
+    console.error(redactSecrets(message));
+    process.exitCode = 1;
+  }
+}
+
+if (import.meta.main) void runCli(process.argv.slice(2));

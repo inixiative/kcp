@@ -19,9 +19,11 @@ import {
   readPrivateJson,
   requestSignet,
   SignetHolders,
+  SignetHttpError,
   saveCollectedSignet,
   signetCredentialFile,
   signetCredentialSchema,
+  signetProof,
   withdrawRegistration,
   withHoldLock,
   writePrivateJson,
@@ -43,12 +45,38 @@ import {
 } from './kingdomReach';
 import type { ProviderFamily } from './selectors';
 
-/** The installation kind a KCP pairs as. Kingdom and `@inixiative/signet` don't declare it yet. */
+/** The installation kind a KCP pairs as. */
 export const kcpInstallationKind = 'kcp';
 
-/** `kcp` as an installation kind, once Kingdom's catalog declares it; null until then. */
+/** `kcp` as an installation kind, declared in `@inixiative/integrations/contracts`. */
 export const supportedInstallationKind = (): InstallationKind | null =>
   providerSchema.safeParse(kcpInstallationKind).success ? kcpInstallationKind : null;
+
+/**
+ * Links an open registration request (`reviewCode`) to a short-lived Setup page session (`setupCode`)
+ * using this device's DPoP key, so the signed-in Setup page pops the Permissions Modal automatically.
+ */
+export async function bindSetupSession(input: {
+  url: string;
+  keyFile: string;
+  setupCode: string;
+  reviewCode: string;
+  signal?: AbortSignal;
+}) {
+  const origin = authorizingServerOrigin(input.url);
+  const proof = await signetProof(origin, 'bindSetupSession', input.keyFile, undefined, {
+    ...(input.signal ? { signal: input.signal } : {}),
+  });
+  const response = await fetch(`${origin}/api/v1/access/bindSetupSession`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', dpop: proof },
+    body: JSON.stringify({ setupCode: input.setupCode, reviewCode: input.reviewCode }),
+    ...(input.signal ? { signal: input.signal } : {}),
+  });
+  if (!response.ok) {
+    throw new SignetHttpError(response.status, `Could not bind setup session (${response.status})`);
+  }
+}
 
 const installationName = (name: string | undefined) => name ?? defaultInstallationName('KCP');
 
@@ -87,6 +115,7 @@ export async function pairKcp(input: {
   url: string;
   name?: string;
   organization?: string;
+  setupCode?: string;
   onReview: (review: Review) => void;
   onWaiting?: (message: string) => void;
   signal?: AbortSignal;
@@ -114,7 +143,23 @@ export async function pairKcp(input: {
       expiresAt: null,
       maxRequests: null,
     },
-    onReview: input.onReview,
+    onReview: (review) => {
+      if (input.setupCode) {
+        const { keyFile } = installationPaths(input.home, url);
+        void bindSetupSession({
+          url,
+          keyFile,
+          setupCode: input.setupCode,
+          reviewCode: review.reviewCode,
+          ...(input.signal ? { signal: input.signal } : {}),
+        }).catch((error) =>
+          input.onWaiting?.(
+            `Could not auto-link setup code (${error instanceof Error ? error.message : 'failed'}); approve using the link above.`,
+          ),
+        );
+      }
+      input.onReview(review);
+    },
     onError: (error) =>
       input.onWaiting?.(error instanceof Error ? error.message : 'Kingdom did not answer'),
     confirmOwner: async ({ owner }) => owner !== null,
