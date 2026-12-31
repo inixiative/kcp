@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { execFile as nodeExecFile } from 'node:child_process';
-import { mkdtemp, readFile, realpath, rm, symlink } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
@@ -119,9 +119,67 @@ describe('makeKcpDeviceHandlers', () => {
         claudeCliAvailable: true,
         repoSlug: 'flame-factory/erp',
         repoMatched: true,
+        matchedRepoPaths: [cwd],
         archiveRunning: true,
         claudeWired: false,
         foundryConnected: false,
+      },
+    });
+  });
+
+  test('device.inspect discovers matchedRepoPaths via .git/config and scopes claudeWired by projectId', async () => {
+    const userHome = await tempDir('kcp-home-scan-');
+    const cwd = join(userHome, 'other-dir');
+    const matchedRepo = join(userHome, 'code', 'acme-web');
+    await mkdir(cwd, { recursive: true });
+    await mkdir(join(matchedRepo, '.git'), { recursive: true });
+    await Bun.write(
+      join(matchedRepo, '.git', 'config'),
+      '[core]\n\trepositoryformatversion = 0\n[remote "origin"]\n\turl = git@github.com:acme/web.git\n',
+    );
+    await Bun.write(
+      join(matchedRepo, '.claude', 'settings.local.json'),
+      JSON.stringify({
+        env: { KINGDOM_URL: 'https://api.kingdom.inixiative.com', KINGDOM_PROJECT_ID: id(40) },
+      }),
+    );
+
+    const handlers = makeKcpDeviceHandlers({
+      url: 'https://api.kingdom.inixiative.com',
+      home: await tempDir('kcp-home-'),
+      cwd,
+      userHome,
+      exec: async () => ({ exitCode: 1, stdout: '', stderr: '', timedOut: false }),
+      fetch: Object.assign(async () => new Response('down', { status: 503 }), {
+        preconnect: fetch.preconnect,
+      }),
+    });
+
+    const matchingProject = await handlers['device.inspect']?.({
+      ...baseFrame,
+      operation: 'device.inspect',
+      input: { repoSlug: 'Acme/Web', projectId: id(40) },
+    });
+    expect(matchingProject).toMatchObject({
+      ok: true,
+      result: {
+        repoMatched: false,
+        matchedRepoPaths: [matchedRepo],
+        claudeWired: true,
+      },
+    });
+
+    const differentProject = await handlers['device.inspect']?.({
+      ...baseFrame,
+      operation: 'device.inspect',
+      input: { repoSlug: 'Acme/Web', projectId: id(41) },
+    });
+    expect(differentProject).toMatchObject({
+      ok: true,
+      result: {
+        repoMatched: false,
+        matchedRepoPaths: [matchedRepo],
+        claudeWired: false,
       },
     });
   });
@@ -225,7 +283,13 @@ describe('makeKcpDeviceHandlers', () => {
     const ok = await handlers['archive.setup']?.({
       ...baseFrame,
       operation: 'archive.setup',
-      input: { organizationId: id(1), projectId: id(2), confirmCapture: true },
+      input: {
+        organizationId: id(1),
+        projectId: id(2),
+        libraryResourceId: id(3),
+        setupCode: 'WXYZ-9999',
+        confirmCapture: true,
+      },
     });
     expect(ok).toMatchObject({
       ok: true,
@@ -246,6 +310,10 @@ describe('makeKcpDeviceHandlers', () => {
         id(1),
         '--kingdom-project-id',
         id(2),
+        '--library',
+        id(3),
+        '--setup-code',
+        'WXYZ-9999',
         '--yes',
       ],
     });
@@ -260,12 +328,20 @@ describe('makeKcpDeviceHandlers', () => {
     ).toMatchObject({ ok: false, refusal: 'capture_declined' });
   });
 
-  test('foundry.setup rejects leading-dash ownerRef or repository values', async () => {
+  test('foundry.setup honors repoPath, forwards setupCode, and rejects unsafe inputs', async () => {
     const cwd = await tempDir('kcp-repo-');
+    const targetRepo = await tempDir('kcp-foundry-target-');
+    const symlinkTarget = join(cwd, 'sym-repo');
+    await symlink(targetRepo, symlinkTarget);
+    const recorded: Array<{ command: string; args: readonly string[]; cwd?: string }> = [];
     const handlers = makeKcpDeviceHandlers({
       url: 'https://api.kingdom.inixiative.com',
       home: await tempDir('kcp-home-'),
       cwd,
+      exec: async (command, args, options) => {
+        recorded.push({ command, args, cwd: options.cwd });
+        return { exitCode: 0, stdout: 'connected', stderr: '', timedOut: false };
+      },
     });
     expect(
       await handlers['foundry.setup']?.({
@@ -274,6 +350,40 @@ describe('makeKcpDeviceHandlers', () => {
         input: { chorusResourceId: id(5), ownerRef: '--reinstall' },
       }),
     ).toMatchObject({ ok: false, refusal: 'invalid_request' });
+
+    expect(
+      await handlers['foundry.setup']?.({
+        ...baseFrame,
+        operation: 'foundry.setup',
+        input: { chorusResourceId: id(5), ownerRef: 'org-user', repoPath: symlinkTarget },
+      }),
+    ).toMatchObject({ ok: false, refusal: 'permission_denied' });
+
+    const ok = await handlers['foundry.setup']?.({
+      ...baseFrame,
+      operation: 'foundry.setup',
+      input: {
+        chorusResourceId: id(5),
+        ownerRef: 'org-user',
+        repository: 'acme/web',
+        repoPath: targetRepo,
+        setupCode: 'ABCD-1234',
+      },
+    });
+    expect(ok).toMatchObject({ ok: true, result: { connected: true } });
+    expect(recorded[1]).toEqual({
+      command: 'foundry-acp',
+      args: [
+        'setup',
+        '--yes',
+        `--chorus=${id(5)}`,
+        '--owner=org-user',
+        '--repository=acme/web',
+        '--setup-code=ABCD-1234',
+        '--kingdom=https://api.kingdom.inixiative.com',
+      ],
+      cwd: targetRepo,
+    });
   });
 
   test('command.run refuses missing or symlinked cwd and maps ENOENT/EACCES refusals', async () => {
