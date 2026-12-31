@@ -343,6 +343,35 @@ describe('makeKcpDeviceHandlers', () => {
       input: { projectId: id(50), repoPath: symlinkRepo, verify: false },
     });
     expect(symlinkAttempt).toMatchObject({ ok: false, refusal: 'permission_denied' });
+
+    // Project-scoped wiring appends `.claude/settings.local.json` to `.git/info/exclude` when not already gitignored.
+    const gitRepo = await tempDir('kcp-git-exclude-');
+    const excludeFile = join(gitRepo, '.git', 'info', 'exclude');
+    const excludeHandlers = makeKcpDeviceHandlers({
+      url: 'https://api.kingdom.inixiative.com',
+      home: kcpHomeDir,
+      cwd: gitRepo,
+      userHome,
+      exec: async (cmd, args) => {
+        if (cmd === 'kcp') return { exitCode: 0, stdout: 'usage', stderr: '', timedOut: false };
+        if (cmd === 'git' && args[0] === 'check-ignore')
+          return { exitCode: 1, stdout: '', stderr: '', timedOut: false };
+        if (cmd === 'git' && args[0] === 'rev-parse')
+          return { exitCode: 0, stdout: '.git/info/exclude\n', stderr: '', timedOut: false };
+        return { exitCode: 1, stdout: '', stderr: '', timedOut: false };
+      },
+    });
+    await excludeHandlers['claudeCode.wire']?.({
+      ...baseFrame,
+      operation: 'claudeCode.wire',
+      input: { projectId: id(50), chorusResourceId: id(51), repoPath: gitRepo, verify: false },
+    });
+    await excludeHandlers['claudeCode.wire']?.({
+      ...baseFrame,
+      operation: 'claudeCode.wire',
+      input: { projectId: id(50), chorusResourceId: id(51), repoPath: gitRepo, verify: false },
+    });
+    expect(await readFile(excludeFile, 'utf8')).toBe('.claude/settings.local.json\n');
   });
 
   test('archive.setup uses --kingdom-project-id, parses JSON output, and catches declined publish', async () => {

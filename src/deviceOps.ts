@@ -11,7 +11,7 @@ import {
   writeFile,
 } from 'node:fs/promises';
 import { homedir, hostname } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import {
   kcpCommandTimeoutLimitMs,
   kcpOutputLimit,
@@ -372,6 +372,32 @@ const parseArchiveSetupJson = (
   return { sourceId: sourceMatch?.[1] ?? null, published: null, agentsInstalled: null };
 };
 
+const CLAUDE_LOCAL_SETTINGS_REL = '.claude/settings.local.json';
+
+async function ensureLocalSettingsExcluded(exec: CommandRunner, repoDir: string): Promise<void> {
+  const ignored = await exec('git', ['check-ignore', '-q', CLAUDE_LOCAL_SETTINGS_REL], {
+    cwd: repoDir,
+    timeoutMs: 3_000,
+  });
+  if (ignored.exitCode === 0) return;
+  const excludeRes = await exec('git', ['rev-parse', '--git-path', 'info/exclude'], {
+    cwd: repoDir,
+    timeoutMs: 3_000,
+  });
+  if (excludeRes.exitCode !== 0) return;
+  const rawPath = excludeRes.stdout.trim();
+  if (!rawPath) return;
+  const excludePath = isAbsolute(rawPath) ? rawPath : resolve(repoDir, rawPath);
+  if (!(await assertNotSymlink(excludePath))) return;
+  const current = await readFile(excludePath, 'utf8').catch(() => '');
+  const lines = current.split(/\r?\n/).map((line) => line.trim());
+  if (lines.includes(CLAUDE_LOCAL_SETTINGS_REL) || lines.includes(`/${CLAUDE_LOCAL_SETTINGS_REL}`))
+    return;
+  await mkdir(dirname(excludePath), { recursive: true });
+  const prefix = current.length > 0 && !current.endsWith('\n') ? '\n' : '';
+  await writeFile(excludePath, `${current}${prefix}${CLAUDE_LOCAL_SETTINGS_REL}\n`, 'utf8');
+}
+
 export function makeKcpDeviceHandlers(
   deps: DeviceOpsDeps,
 ): RelayedOperationHandlers<typeof kcpRelayedOperations> {
@@ -601,6 +627,9 @@ export function makeKcpDeviceHandlers(
         const tmpPath = `${configPath}.${process.pid}.${Date.now()}.tmp`;
         await writeFile(tmpPath, `${JSON.stringify(updated, null, 2)}\n`, 'utf8');
         await rename(tmpPath, configPath);
+        if (frame.input.repoPath) {
+          await ensureLocalSettingsExcluded(exec, targetDir).catch(() => {});
+        }
       } catch (error: unknown) {
         const code = (error as NodeJS.ErrnoException).code;
         if (code === 'EACCES' || code === 'EPERM') {
