@@ -1,12 +1,10 @@
-import { execFile as nodeExecFile } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readFile, realpath, rename, stat, writeFile } from 'node:fs/promises';
 import { homedir, hostname } from 'node:os';
 import { dirname, join } from 'node:path';
-import { promisify } from 'node:util';
 import {
   kcpCommandTimeoutLimitMs,
-  kcpInputSchemas,
   kcpOutputLimit,
   type kcpRelayedOperations,
 } from '@inixiative/integrations/contracts';
@@ -15,8 +13,6 @@ import {
   relayedOperationRefusal,
   relayedOperationResult,
 } from '@inixiative/signet';
-
-const execFileAsync = promisify(nodeExecFile);
 
 export type ExecResult = {
   exitCode: number | null;
@@ -44,51 +40,78 @@ export type DeviceOpsDeps = {
   nodeVersion?: string;
 };
 
-const truncate = (text: string, limit = kcpOutputLimit) =>
-  text.length <= limit ? text : text.slice(0, limit);
+const SIGKILL_GRACE_MS = 1_500;
+const ARCHIVE_HEALTH_URL = 'http://127.0.0.1:4700/health';
 
-export const defaultCommandRunner: CommandRunner = async (command, args, options) => {
-  try {
-    const { stdout, stderr } = await execFileAsync(command, [...args], {
+/**
+ * Streams stdout/stderr with a hard cap of `kcpOutputLimit` chars (never killing verbose commands
+ * via `maxBuffer`) and enforces `timeoutMs` deterministically with `SIGTERM` → `SIGKILL` escalation.
+ */
+export const defaultCommandRunner: CommandRunner = (command, args, options) =>
+  new Promise((resolve) => {
+    let stdout = '';
+    let stderr = '';
+    let timedOut = false;
+    let settled = false;
+    let killTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const child = spawn(command, [...args], {
       cwd: options.cwd,
-      timeout: options.timeoutMs,
-      maxBuffer: kcpOutputLimit * 2,
       env: options.env ?? process.env,
-      encoding: 'utf8',
+      shell: false,
+      stdio: ['ignore', 'pipe', 'pipe'],
     });
-    return {
-      exitCode: 0,
-      stdout: truncate(stdout),
-      stderr: truncate(stderr),
-      timedOut: false,
+
+    const finish = (result: ExecResult) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (killTimer) clearTimeout(killTimer);
+      resolve(result);
     };
-  } catch (error: unknown) {
-    const err = error as NodeJS.ErrnoException & {
-      stdout?: string | Buffer;
-      stderr?: string | Buffer;
-      code?: string | number;
-      killed?: boolean;
-      signal?: string | null;
-    };
-    const stdout = truncate(typeof err.stdout === 'string' ? err.stdout : String(err.stdout ?? ''));
-    const stderr = truncate(typeof err.stderr === 'string' ? err.stderr : String(err.stderr ?? ''));
-    if (typeof err.code === 'string') {
-      return {
+
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill('SIGTERM');
+      killTimer = setTimeout(() => {
+        try {
+          child.kill('SIGKILL');
+        } catch {
+          // Process already exited.
+        }
+      }, SIGKILL_GRACE_MS);
+    }, options.timeoutMs);
+
+    child.stdout?.setEncoding('utf8');
+    child.stdout?.on('data', (chunk: string) => {
+      if (stdout.length < kcpOutputLimit) {
+        stdout += chunk.slice(0, kcpOutputLimit - stdout.length);
+      }
+    });
+    child.stderr?.setEncoding('utf8');
+    child.stderr?.on('data', (chunk: string) => {
+      if (stderr.length < kcpOutputLimit) {
+        stderr += chunk.slice(0, kcpOutputLimit - stderr.length);
+      }
+    });
+    child.on('error', (err: NodeJS.ErrnoException) => {
+      finish({
         exitCode: null,
         stdout,
         stderr,
-        timedOut: Boolean(err.killed && err.signal),
-        errorCode: err.code,
-      };
-    }
-    return {
-      exitCode: typeof err.code === 'number' ? err.code : null,
-      stdout,
-      stderr,
-      timedOut: Boolean(err.killed && err.signal),
-    };
-  }
-};
+        timedOut,
+        ...(typeof err.code === 'string' ? { errorCode: err.code } : {}),
+      });
+    });
+    child.on('close', (code) => {
+      finish({
+        exitCode: timedOut ? null : code,
+        stdout,
+        stderr,
+        timedOut,
+      });
+    });
+  });
 
 export const parseGitRepoSlug = (remoteUrl: string): string | null => {
   const trimmed = remoteUrl.trim().replace(/\.git$/i, '');
@@ -109,16 +132,26 @@ const checkBinary = async (exec: CommandRunner, bin: string, args: readonly stri
   return result.exitCode === 0;
 };
 
-const readJsonObject = async (file: string): Promise<Record<string, unknown>> => {
+const readExistingJsonObjectStrict = async (
+  file: string,
+): Promise<{ ok: true; data: Record<string, unknown> } | { ok: false; message: string }> => {
   try {
     const raw = await readFile(file, 'utf8');
     const parsed: unknown = JSON.parse(raw);
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      return parsed as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return {
+        ok: false,
+        message: `${file} does not contain a JSON object; refusing to overwrite.`,
+      };
     }
-    return {};
-  } catch {
-    return {};
+    return { ok: true, data: parsed as Record<string, unknown> };
+  } catch (error: unknown) {
+    const err = error as NodeJS.ErrnoException;
+    if (err.code === 'ENOENT') return { ok: true, data: {} };
+    return {
+      ok: false,
+      message: `Could not parse ${file}: ${err.message}; refusing to overwrite.`,
+    };
   }
 };
 
@@ -126,7 +159,7 @@ const checkArchiveRunning = async (fetchImpl: typeof fetch): Promise<boolean> =>
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 2_000);
   try {
-    const response = await fetchImpl('http://127.0.0.1:4700/health', { signal: controller.signal });
+    const response = await fetchImpl(ARCHIVE_HEALTH_URL, { signal: controller.signal });
     return response.ok;
   } catch {
     return false;
@@ -142,13 +175,43 @@ const hasClaudeKcpWiring = async (userHome: string, cwd: string): Promise<boolea
   ];
   for (const file of candidates) {
     if (!existsSync(file)) continue;
-    const data = await readJsonObject(file);
-    const env = data.env;
+    const read = await readExistingJsonObjectStrict(file);
+    if (!read.ok) continue;
+    const env = read.data.env;
     if (env && typeof env === 'object' && 'KINGDOM_URL' in (env as Record<string, unknown>)) {
       return true;
     }
   }
   return false;
+};
+
+const assertNotSymlink = async (target: string): Promise<boolean> => {
+  try {
+    const info = await lstat(target);
+    return !info.isSymbolicLink();
+  } catch (error: unknown) {
+    return (error as NodeJS.ErrnoException).code === 'ENOENT';
+  }
+};
+
+const parseArchiveSetupJson = (
+  stdout: string,
+): { sourceId: string | null; published: boolean | null; agentsInstalled: boolean | null } => {
+  try {
+    const parsed = JSON.parse(stdout) as Record<string, unknown>;
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return {
+        sourceId: typeof parsed.sourceId === 'string' ? parsed.sourceId : null,
+        published: typeof parsed.published === 'boolean' ? parsed.published : null,
+        agentsInstalled:
+          typeof parsed.agentsInstalled === 'boolean' ? parsed.agentsInstalled : null,
+      };
+    }
+  } catch {
+    // Fall through to non-JSON output handling.
+  }
+  const sourceMatch = /source(?:\s+id)?[:=\s]+([0-9a-f-]{36})/i.exec(stdout);
+  return { sourceId: sourceMatch?.[1] ?? null, published: null, agentsInstalled: null };
 };
 
 export function makeKcpDeviceHandlers(
@@ -163,6 +226,7 @@ export function makeKcpDeviceHandlers(
 
   return {
     'device.inspect': async (frame) => {
+      const canonicalCwd = await realpath(deps.cwd).catch(() => deps.cwd);
       const [
         bunInstalled,
         dockerAvailable,
@@ -174,9 +238,9 @@ export function makeKcpDeviceHandlers(
         checkBinary(exec, 'bun', ['--version']),
         checkBinary(exec, 'docker', ['info']),
         checkBinary(exec, 'claude', ['--version']),
-        exec('git', ['-C', deps.cwd, 'remote', 'get-url', 'origin'], { timeoutMs: 3_000 }),
+        exec('git', ['-C', canonicalCwd, 'remote', 'get-url', 'origin'], { timeoutMs: 3_000 }),
         checkArchiveRunning(fetchImpl),
-        hasClaudeKcpWiring(userHome, deps.cwd),
+        hasClaudeKcpWiring(userHome, canonicalCwd),
       ]);
       const repoSlug = gitRemote.exitCode === 0 ? parseGitRepoSlug(gitRemote.stdout) : null;
       const expectedSlug = frame.input.repoSlug?.trim().toLowerCase();
@@ -190,7 +254,7 @@ export function makeKcpDeviceHandlers(
       return relayedOperationResult({
         platform,
         hostname: deviceHostname,
-        cwd: deps.cwd,
+        cwd: canonicalCwd,
         nodeVersion,
         bunInstalled,
         dockerAvailable,
@@ -214,7 +278,7 @@ export function makeKcpDeviceHandlers(
         deps.url,
         '--organization',
         frame.input.organizationId,
-        '--project',
+        '--kingdom-project-id',
         frame.input.projectId,
         ...(frame.input.confirmCapture ? ['--yes'] : []),
       ];
@@ -240,28 +304,37 @@ export function makeKcpDeviceHandlers(
         return relayedOperationRefusal('failed', detail);
       }
       const output = run.stdout.trim();
-      const sourceMatch = /source(?:\s+id)?[:=\s]+([0-9a-f-]{36})/i.exec(output);
+      const parsed = parseArchiveSetupJson(output);
+      if (parsed.published === false) {
+        return relayedOperationRefusal(
+          'capture_declined',
+          'Archive paired, but publishing sessions was not confirmed.',
+        );
+      }
       return relayedOperationResult({
         configured: true,
-        sourceId: sourceMatch?.[1] ?? null,
+        sourceId: parsed.sourceId,
         archiveUrl: 'http://127.0.0.1:4700',
         publishedProject: frame.input.projectId,
-        collectorsInstalled: true,
+        collectorsInstalled: parsed.agentsInstalled ?? true,
         message: (output || 'Local Archive connected to Hosted Archive.').slice(0, 1_000),
       });
     },
 
     'foundry.setup': async (frame) => {
+      if (frame.input.ownerRef.startsWith('-') || frame.input.repository?.startsWith('-')) {
+        return relayedOperationRefusal(
+          'invalid_request',
+          'ownerRef and repository must not start with `-`.',
+        );
+      }
       const foundryArgs = [
         'setup',
         '--yes',
-        '--chorus',
-        frame.input.chorusResourceId,
-        '--owner',
-        frame.input.ownerRef,
-        ...(frame.input.repository ? ['--repository', frame.input.repository] : []),
-        '--kingdom',
-        deps.url,
+        `--chorus=${frame.input.chorusResourceId}`,
+        `--owner=${frame.input.ownerRef}`,
+        ...(frame.input.repository ? [`--repository=${frame.input.repository}`] : []),
+        `--kingdom=${deps.url}`,
       ];
       const hasFoundry = await checkBinary(exec, 'foundry-acp', ['--help']);
       const hasBun = hasFoundry ? false : await checkBinary(exec, 'bun', ['--version']);
@@ -290,13 +363,42 @@ export function makeKcpDeviceHandlers(
 
     'claudeCode.wire': async (frame) => {
       const targetDir = frame.input.repoPath ?? deps.cwd;
+      if (frame.input.repoPath) {
+        const realTarget = await realpath(frame.input.repoPath).catch(() => null);
+        if (!realTarget || realTarget !== frame.input.repoPath) {
+          return relayedOperationRefusal(
+            'permission_denied',
+            'repoPath must be an existing non-symlink directory.',
+          );
+        }
+        const info = await stat(realTarget).catch(() => null);
+        if (!info?.isDirectory()) {
+          return relayedOperationRefusal('invalid_request', 'repoPath must be a directory.');
+        }
+      }
+      const claudeDir = frame.input.repoPath
+        ? join(targetDir, '.claude')
+        : join(userHome, '.claude');
       const configPath = frame.input.repoPath
-        ? join(targetDir, '.claude', 'settings.local.json')
-        : join(userHome, '.claude', 'settings.json');
-      const existing = await readJsonObject(configPath);
+        ? join(claudeDir, 'settings.local.json')
+        : join(claudeDir, 'settings.json');
+
+      if (!(await assertNotSymlink(claudeDir)) || !(await assertNotSymlink(configPath))) {
+        return relayedOperationRefusal(
+          'permission_denied',
+          `Refusing to write through symlink at ${configPath}.`,
+        );
+      }
+
+      const existing = await readExistingJsonObjectStrict(configPath);
+      if (!existing.ok) {
+        return relayedOperationRefusal('failed', existing.message);
+      }
       const existingEnv =
-        existing.env && typeof existing.env === 'object' && !Array.isArray(existing.env)
-          ? (existing.env as Record<string, unknown>)
+        existing.data.env &&
+        typeof existing.data.env === 'object' &&
+        !Array.isArray(existing.data.env)
+          ? (existing.data.env as Record<string, unknown>)
           : {};
       const nextEnv: Record<string, unknown> = {
         ...existingEnv,
@@ -307,9 +409,22 @@ export function makeKcpDeviceHandlers(
           ? { KINGDOM_CHORUS_RESOURCE_ID: frame.input.chorusResourceId }
           : {}),
       };
-      const updated = { ...existing, env: nextEnv };
-      await mkdir(dirname(configPath), { recursive: true });
-      await writeFile(configPath, `${JSON.stringify(updated, null, 2)}\n`, 'utf8');
+      const updated = { ...existing.data, env: nextEnv };
+      try {
+        await mkdir(dirname(configPath), { recursive: true });
+        const tmpPath = `${configPath}.${process.pid}.${Date.now()}.tmp`;
+        await writeFile(tmpPath, `${JSON.stringify(updated, null, 2)}\n`, 'utf8');
+        await rename(tmpPath, configPath);
+      } catch (error: unknown) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === 'EACCES' || code === 'EPERM') {
+          return relayedOperationRefusal('permission_denied', `Cannot write ${configPath}.`);
+        }
+        return relayedOperationRefusal(
+          'failed',
+          error instanceof Error ? error.message : 'Failed to write Claude Code settings.',
+        );
+      }
 
       let verified = false;
       let details = `Wrote Kingdom environment to ${configPath}.`;
@@ -332,13 +447,26 @@ export function makeKcpDeviceHandlers(
     },
 
     'command.run': async (frame) => {
-      const parsed = kcpInputSchemas['command.run'].safeParse(frame.input);
-      if (!parsed.success) {
-        return relayedOperationRefusal('invalid_request', 'Invalid command input.');
+      const { command, args, cwd, timeoutMs } = frame.input;
+      const effectiveCwd = cwd ?? deps.cwd;
+      const cwdStat = await stat(effectiveCwd).catch(() => null);
+      if (!cwdStat?.isDirectory()) {
+        return relayedOperationRefusal(
+          'invalid_request',
+          `Working directory not found: ${effectiveCwd}`,
+        );
       }
-      const { command, args, cwd, timeoutMs } = parsed.data;
+      if (cwd) {
+        const realCwd = await realpath(cwd).catch(() => null);
+        if (!realCwd || realCwd !== cwd) {
+          return relayedOperationRefusal(
+            'permission_denied',
+            `Refusing symlinked working directory: ${cwd}`,
+          );
+        }
+      }
       const run = await exec(command, args, {
-        cwd: cwd ?? deps.cwd,
+        cwd: effectiveCwd,
         timeoutMs: Math.min(timeoutMs ?? 30_000, kcpCommandTimeoutLimitMs),
       });
       if (run.errorCode === 'ENOENT') {
@@ -349,8 +477,8 @@ export function makeKcpDeviceHandlers(
       }
       return relayedOperationResult({
         exitCode: run.exitCode,
-        stdout: truncate(run.stdout),
-        stderr: truncate(run.stderr),
+        stdout: run.stdout,
+        stderr: run.stderr,
         timedOut: run.timedOut,
       });
     },

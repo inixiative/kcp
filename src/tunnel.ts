@@ -2,17 +2,16 @@ import { kcpRelayedOperations } from '@inixiative/integrations/contracts';
 import {
   authorizingServerOrigin,
   type BoundRelayedOperations,
+  holdInstallationSignets,
   type InstallationSnapshot,
   InstallationSocket,
   installationDirectory,
   makeRelayedOperations,
 } from '@inixiative/signet';
 import { type DeviceOpsDeps, makeKcpDeviceHandlers } from './deviceOps';
-import { holdGrantedSignets } from './session';
 
 export type TunnelEvent =
   | { kind: 'connected'; url: string }
-  | { kind: 'snapshot'; signetCount: number; inquiryCount: number }
   | { kind: 'operation.start'; operation: string; requestId: string }
   | { kind: 'operation.done'; operation: string; requestId: string; ok: boolean; refusal?: string }
   | { kind: 'disconnected' }
@@ -45,16 +44,31 @@ const wrapWithLogging = (
                   ? String((frame as { requestId: unknown }).requestId)
                   : 'unknown';
               onEvent?.({ kind: 'operation.start', operation, requestId });
-              await bound.handle?.(frame, (outcome) => {
-                onEvent?.({
-                  kind: 'operation.done',
-                  operation,
-                  requestId,
-                  ok: outcome.ok,
-                  ...(outcome.ok ? {} : { refusal: outcome.refusal }),
+              let answered = false;
+              try {
+                await bound.handle?.(frame, (outcome) => {
+                  answered = true;
+                  onEvent?.({
+                    kind: 'operation.done',
+                    operation,
+                    requestId,
+                    ok: outcome.ok,
+                    ...(outcome.ok ? {} : { refusal: outcome.refusal }),
+                  });
+                  return respond(outcome);
                 });
-                return respond(outcome);
-              });
+              } catch (error) {
+                if (!answered) {
+                  onEvent?.({
+                    kind: 'operation.done',
+                    operation,
+                    requestId,
+                    ok: false,
+                    refusal: 'failed',
+                  });
+                }
+                throw error;
+              }
             },
           }
         : bound,
@@ -68,8 +82,13 @@ const wrapWithLogging = (
 export async function connectDeviceTunnel(input: ConnectDeviceTunnelInput): Promise<{
   reason: 'aborted' | 'revoked';
 }> {
+  if (!input.WebSocket && typeof globalThis.WebSocket === 'undefined') {
+    throw Error(
+      'KCP requires global WebSocket support (Node >= 22, Node 20 with --experimental-websocket, or Bun).',
+    );
+  }
   const url = authorizingServerOrigin(input.url);
-  const { keyFile } = await installationDirectory(input.home, url);
+  const { keyFile, directory } = await installationDirectory(input.home, url);
   const handlers = makeKcpDeviceHandlers({
     url,
     home: input.home,
@@ -96,14 +115,18 @@ export async function connectDeviceTunnel(input: ConnectDeviceTunnelInput): Prom
       url,
       keyFile,
       operations,
+      extensions: [
+        {
+          onAuthenticated: () => input.onEvent?.({ kind: 'connected', url }),
+        },
+      ],
       ...(input.WebSocket ? { WebSocket: input.WebSocket } : {}),
       onSnapshot: async (snapshot: InstallationSnapshot) => {
-        input.onEvent?.({
-          kind: 'snapshot',
-          signetCount: snapshot.signets.length,
-          inquiryCount: snapshot.inquiries.length,
-        });
-        await holdGrantedSignets(input.home, url).catch(() => {});
+        try {
+          await holdInstallationSignets(url, keyFile, directory, snapshot.signets);
+        } catch (error) {
+          input.onError?.(error);
+        }
       },
       onDisconnected: () => input.onEvent?.({ kind: 'disconnected' }),
       onRevoked: () => {
@@ -118,7 +141,6 @@ export async function connectDeviceTunnel(input: ConnectDeviceTunnelInput): Prom
       return;
     }
     input.signal?.addEventListener('abort', onAbort, { once: true });
-    input.onEvent?.({ kind: 'connected', url });
     socket.start();
   });
 }

@@ -1,12 +1,17 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { execFile as nodeExecFile } from 'node:child_process';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, realpath, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
-import { kcpRelayedOperations } from '@inixiative/integrations/contracts';
+import { kcpOutputLimit, kcpRelayedOperations } from '@inixiative/integrations/contracts';
 import { installationDirectory, makeRelayedOperations } from '@inixiative/signet';
-import { type CommandRunner, makeKcpDeviceHandlers, parseGitRepoSlug } from '../src/deviceOps';
+import {
+  type CommandRunner,
+  defaultCommandRunner,
+  makeKcpDeviceHandlers,
+  parseGitRepoSlug,
+} from '../src/deviceOps';
 import { connectDeviceTunnel, type TunnelEvent } from '../src/tunnel';
 import { id, token43 } from './fixtures';
 
@@ -20,7 +25,7 @@ afterEach(async () => {
 const tempDir = async (prefix: string) => {
   const dir = await mkdtemp(join(tmpdir(), prefix));
   dirs.push(dir);
-  return dir;
+  return realpath(dir);
 };
 
 const baseFrame = {
@@ -40,8 +45,33 @@ describe('parseGitRepoSlug', () => {
   });
 });
 
+describe('defaultCommandRunner', () => {
+  test('caps large output at kcpOutputLimit without killing the process', async () => {
+    const result = await defaultCommandRunner(
+      'node',
+      ['-e', `process.stdout.write('x'.repeat(${kcpOutputLimit + 50_000}))`],
+      { timeoutMs: 5_000 },
+    );
+    expect(result.exitCode).toBe(0);
+    expect(result.timedOut).toBe(false);
+    expect(result.stdout.length).toBe(kcpOutputLimit);
+  });
+
+  test('escalates SIGTERM to SIGKILL when a child ignores SIGTERM', async () => {
+    const started = Date.now();
+    const result = await defaultCommandRunner(
+      'node',
+      ['-e', 'process.on("SIGTERM", () => {}); setTimeout(() => {}, 10_000)'],
+      { timeoutMs: 150 },
+    );
+    expect(result.timedOut).toBe(true);
+    expect(result.exitCode).toBeNull();
+    expect(Date.now() - started).toBeLessThan(4_000);
+  });
+});
+
 describe('makeKcpDeviceHandlers', () => {
-  test('device.inspect reports repo match, tools, and archive health', async () => {
+  test('device.inspect reports repo match, tools, canonical cwd, and archive health', async () => {
     const cwd = await tempDir('kcp-cwd-');
     const userHome = await tempDir('kcp-user-');
     const exec: CommandRunner = async (command) => {
@@ -96,15 +126,16 @@ describe('makeKcpDeviceHandlers', () => {
     });
   });
 
-  test('claudeCode.wire preserves existing settings and verifies claude CLI', async () => {
+  test('claudeCode.wire preserves valid JSON, refuses malformed JSON, and refuses symlinks', async () => {
     const cwd = await tempDir('kcp-repo-');
     const userHome = await tempDir('kcp-user-');
     const kcpHomeDir = await tempDir('kcp-home-');
-    const settingsDir = join(userHome, '.claude');
+    const settingsFile = join(userHome, '.claude', 'settings.json');
     await Bun.write(
-      join(settingsDir, 'settings.json'),
+      settingsFile,
       JSON.stringify({ model: 'claude-sonnet', env: { EXISTING: 'keep' } }),
     );
+
     const handlers = makeKcpDeviceHandlers({
       url: 'https://api.kingdom.inixiative.com',
       home: kcpHomeDir,
@@ -123,14 +154,9 @@ describe('makeKcpDeviceHandlers', () => {
     });
     expect(outcome).toMatchObject({
       ok: true,
-      result: {
-        wired: true,
-        verified: true,
-        configPath: join(userHome, '.claude', 'settings.json'),
-      },
+      result: { wired: true, verified: true, configPath: settingsFile },
     });
-    const written = JSON.parse(await readFile(join(userHome, '.claude', 'settings.json'), 'utf8'));
-    expect(written).toEqual({
+    expect(JSON.parse(await readFile(settingsFile, 'utf8'))).toEqual({
       model: 'claude-sonnet',
       env: {
         EXISTING: 'keep',
@@ -140,11 +166,36 @@ describe('makeKcpDeviceHandlers', () => {
         KINGDOM_CHORUS_RESOURCE_ID: id(51),
       },
     });
+
+    // Malformed JSON must not be wiped.
+    await Bun.write(settingsFile, '{ broken json');
+    const badJson = await handlers['claudeCode.wire']?.({
+      ...baseFrame,
+      operation: 'claudeCode.wire',
+      input: { projectId: id(50), verify: false },
+    });
+    expect(badJson).toMatchObject({ ok: false, refusal: 'failed' });
+    expect(await readFile(settingsFile, 'utf8')).toBe('{ broken json');
+
+    // Symlinked .claude directory in repoPath must be refused.
+    const outside = await tempDir('kcp-outside-');
+    await symlink(outside, join(cwd, '.claude'));
+    const symlinkAttempt = await handlers['claudeCode.wire']?.({
+      ...baseFrame,
+      operation: 'claudeCode.wire',
+      input: { projectId: id(50), repoPath: cwd, verify: false },
+    });
+    expect(symlinkAttempt).toMatchObject({ ok: false, refusal: 'permission_denied' });
   });
 
-  test('archive.setup refuses declined capture and missing prerequisites, and passes connected Kingdom URL', async () => {
+  test('archive.setup uses --kingdom-project-id, parses JSON output, and catches declined publish', async () => {
     const cwd = await tempDir('kcp-repo-');
     const recorded: Array<{ command: string; args: readonly string[] }> = [];
+    let archiveOutput = JSON.stringify({
+      sourceId: id(77),
+      published: true,
+      agentsInstalled: true,
+    });
     const handlers = makeKcpDeviceHandlers({
       url: 'https://api.kingdom.inixiative.com',
       home: await tempDir('kcp-home-'),
@@ -154,12 +205,7 @@ describe('makeKcpDeviceHandlers', () => {
         if (command === 'archive' && args[0] === '--help')
           return { exitCode: 0, stdout: 'usage', stderr: '', timedOut: false };
         if (command === 'archive' && args[0] === 'setup')
-          return {
-            exitCode: 0,
-            stdout: `Connected source id: ${id(77)}`,
-            stderr: '',
-            timedOut: false,
-          };
+          return { exitCode: 0, stdout: archiveOutput, stderr: '', timedOut: false };
         return { exitCode: 1, stdout: '', stderr: '', timedOut: false };
       },
     });
@@ -183,7 +229,12 @@ describe('makeKcpDeviceHandlers', () => {
     });
     expect(ok).toMatchObject({
       ok: true,
-      result: { configured: true, sourceId: id(77), publishedProject: id(2) },
+      result: {
+        configured: true,
+        sourceId: id(77),
+        publishedProject: id(2),
+        collectorsInstalled: true,
+      },
     });
     expect(recorded[1]).toEqual({
       command: 'archive',
@@ -193,15 +244,44 @@ describe('makeKcpDeviceHandlers', () => {
         'https://api.kingdom.inixiative.com',
         '--organization',
         id(1),
-        '--project',
+        '--kingdom-project-id',
         id(2),
         '--yes',
       ],
     });
+
+    archiveOutput = JSON.stringify({ sourceId: id(77), published: false, agentsInstalled: false });
+    expect(
+      await handlers['archive.setup']?.({
+        ...baseFrame,
+        operation: 'archive.setup',
+        input: { organizationId: id(1), projectId: id(2) },
+      }),
+    ).toMatchObject({ ok: false, refusal: 'capture_declined' });
   });
 
-  test('command.run executes bare commands safely and maps ENOENT/EACCES refusals', async () => {
+  test('foundry.setup rejects leading-dash ownerRef or repository values', async () => {
     const cwd = await tempDir('kcp-repo-');
+    const handlers = makeKcpDeviceHandlers({
+      url: 'https://api.kingdom.inixiative.com',
+      home: await tempDir('kcp-home-'),
+      cwd,
+    });
+    expect(
+      await handlers['foundry.setup']?.({
+        ...baseFrame,
+        operation: 'foundry.setup',
+        input: { chorusResourceId: id(5), ownerRef: '--reinstall' },
+      }),
+    ).toMatchObject({ ok: false, refusal: 'invalid_request' });
+  });
+
+  test('command.run refuses missing or symlinked cwd and maps ENOENT/EACCES refusals', async () => {
+    const cwd = await tempDir('kcp-repo-');
+    const outside = await tempDir('kcp-outside-');
+    const linked = join(cwd, 'link');
+    await symlink(outside, linked);
+
     const handlers = makeKcpDeviceHandlers({
       url: 'https://api.kingdom.inixiative.com',
       home: await tempDir('kcp-home-'),
@@ -219,12 +299,26 @@ describe('makeKcpDeviceHandlers', () => {
       await handlers['command.run']?.({
         ...baseFrame,
         operation: 'command.run',
-        input: { command: 'git', args: ['status'] },
+        input: { command: 'git', args: ['status'], cwd },
       }),
     ).toEqual({
       ok: true,
       result: { exitCode: 0, stdout: 'hello', stderr: '', timedOut: false },
     });
+    expect(
+      await handlers['command.run']?.({
+        ...baseFrame,
+        operation: 'command.run',
+        input: { command: 'git', args: ['status'], cwd: linked },
+      }),
+    ).toMatchObject({ ok: false, refusal: 'permission_denied' });
+    expect(
+      await handlers['command.run']?.({
+        ...baseFrame,
+        operation: 'command.run',
+        input: { command: 'git', args: ['status'], cwd: join(cwd, 'does-not-exist') },
+      }),
+    ).toMatchObject({ ok: false, refusal: 'invalid_request' });
     expect(
       await handlers['command.run']?.({
         ...baseFrame,
@@ -261,7 +355,7 @@ describe('makeKcpDeviceHandlers', () => {
 });
 
 describe('connectDeviceTunnel', () => {
-  test('authenticates over InstallationSocket and relays device.inspect requests', async () => {
+  test('emits connected only after auth and relays device.inspect requests', async () => {
     const home = await tempDir('kcp-tunnel-home-');
     const cwd = await tempDir('kcp-tunnel-cwd-');
     const responses: Record<string, unknown>[] = [];
@@ -347,6 +441,7 @@ describe('connectDeviceTunnel', () => {
           result: { platform: 'darwin', hostname: 'ws-test-host', nodeVersion: 'v22.0.0' },
         },
       });
+      expect(events[0]?.kind).toBe('connected');
       expect(events.some((event) => event.kind === 'operation.done' && event.ok)).toBe(true);
     } finally {
       server.stop(true);
@@ -354,7 +449,7 @@ describe('connectDeviceTunnel', () => {
   });
 });
 
-describe('Node >= 20 CLI build', () => {
+describe('Node CLI build', () => {
   test('dist/cli.js executes natively under node without Bun', async () => {
     const cliPath = resolve(import.meta.dir, '../dist/cli.js');
     const { stdout } = await execFileAsync('node', [cliPath, '--help'], { timeout: 10_000 });

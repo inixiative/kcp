@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline/promises';
 import { parseArgs } from 'node:util';
@@ -105,6 +104,7 @@ const openInBrowser = (url: string) => {
   if (!opener) return;
   try {
     const child = spawn(opener, [url], { stdio: 'ignore', detached: true });
+    child.on('error', () => {});
     child.unref();
   } catch {
     // Non-fatal: the review link is already printed in stderr.
@@ -179,6 +179,36 @@ const logTunnelEvent = (event: TunnelEvent) => {
   }
 };
 
+const pairWithReviewOutput = (input: {
+  home: string;
+  url: string;
+  name?: string;
+  organization?: string;
+  setupCode?: string;
+  noOpen?: boolean;
+}) =>
+  pairKcp({
+    home: input.home,
+    url: input.url,
+    ...(input.name ? { name: input.name } : {}),
+    ...(input.organization ? { organization: input.organization } : {}),
+    ...(input.setupCode ? { setupCode: input.setupCode } : {}),
+    onReview: ({ review, reviewCode, expiresAt }) => {
+      if (input.setupCode) {
+        console.error(`Linking this device to your open Setup page (review code ${reviewCode}).`);
+        console.error(`Fallback approval link: ${review}`);
+      } else {
+        console.error(`Approve this KCP in Kingdom: ${review}`);
+        console.error(
+          `Confirm the review code matches: ${reviewCode} (expires ${new Date(expiresAt).toLocaleTimeString()})`,
+        );
+        if (!input.noOpen) openInBrowser(review);
+      }
+      console.error('Waiting for approval…');
+    },
+    onWaiting: (message) => console.error(`Still waiting: ${message}`),
+  });
+
 const runDeviceTunnelUntilSignal = async (home: string, url: string) => {
   const controller = new AbortController();
   const stop = () => controller.abort();
@@ -232,29 +262,19 @@ export async function main(argv: readonly string[], env = process.env, io = term
   const token = await apiToken(values.token, env, io);
 
   if (command === 'setup') {
+    const setupCode = values.code?.trim();
+    if (values.code !== undefined && !setupCode) {
+      throw Error('--code cannot be empty');
+    }
     const existing = await pairedInstallation(home, url);
-    if (!existing || values.code) {
-      await pairKcp({
+    if (!existing || setupCode) {
+      await pairWithReviewOutput({
         home,
         url,
         ...(values.name ? { name: values.name } : {}),
         ...(values.organization ? { organization: values.organization } : {}),
-        ...(values.code ? { setupCode: values.code } : {}),
-        onReview: ({ review, reviewCode, expiresAt }) => {
-          if (values.code) {
-            console.error(
-              `Sent connection request to your open Setup page (code ${reviewCode}). Approve it in Kingdom.`,
-            );
-          } else {
-            console.error(`Approve this KCP in Kingdom: ${review}`);
-            console.error(
-              `Confirm the review code matches: ${reviewCode} (expires ${new Date(expiresAt).toLocaleTimeString()})`,
-            );
-            if (!values['no-open']) openInBrowser(review);
-          }
-          console.error('Waiting for approval…');
-        },
-        onWaiting: (message) => console.error(`Still waiting: ${message}`),
+        ...(setupCode ? { setupCode } : {}),
+        noOpen: values['no-open'],
       });
     }
     return runDeviceTunnelUntilSignal(home, url);
@@ -302,21 +322,12 @@ export async function main(argv: readonly string[], env = process.env, io = term
       return 0;
     }
     print(
-      await pairKcp({
+      await pairWithReviewOutput({
         home,
         url,
         ...(values.name ? { name: values.name } : {}),
         ...(values.organization ? { organization: values.organization } : {}),
-        ...(values.code ? { setupCode: values.code } : {}),
-        onReview: ({ review, reviewCode, expiresAt }) => {
-          console.error(`Approve this KCP in Kingdom: ${review}`);
-          console.error(
-            `Confirm the review code matches: ${reviewCode} (expires ${new Date(expiresAt).toLocaleTimeString()})`,
-          );
-          if (!values['no-open']) openInBrowser(review);
-          console.error('Waiting for approval…');
-        },
-        onWaiting: (message) => console.error(`Still waiting: ${message}`),
+        noOpen: values['no-open'],
       }),
     );
     return 0;
@@ -375,5 +386,3 @@ export async function runCli(argv = process.argv.slice(2)) {
     process.exitCode = 1;
   }
 }
-
-if (import.meta.main) void runCli(process.argv.slice(2));

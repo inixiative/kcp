@@ -64,15 +64,17 @@ export async function bindSetupSession(input: {
   signal?: AbortSignal;
 }) {
   const origin = authorizingServerOrigin(input.url);
-  const proof = await signetProof(origin, 'bindSetupSession', input.keyFile, undefined, {
-    ...(input.signal ? { signal: input.signal } : {}),
-  });
+  const timeoutSignal = AbortSignal.timeout(15_000);
+  const signal = input.signal ? AbortSignal.any([input.signal, timeoutSignal]) : timeoutSignal;
+  const proof = await signetProof(origin, 'bindSetupSession', input.keyFile, undefined, { signal });
   const response = await fetch(`${origin}/api/v1/access/bindSetupSession`, {
     method: 'POST',
+    redirect: 'error',
     headers: { 'content-type': 'application/json', dpop: proof },
     body: JSON.stringify({ setupCode: input.setupCode, reviewCode: input.reviewCode }),
-    ...(input.signal ? { signal: input.signal } : {}),
+    signal,
   });
+  await response.body?.cancel().catch(() => {});
   if (!response.ok) {
     throw new SignetHttpError(response.status, `Could not bind setup session (${response.status})`);
   }
@@ -120,18 +122,18 @@ export async function pairKcp(input: {
   onWaiting?: (message: string) => void;
   signal?: AbortSignal;
 }) {
-  const kind = supportedInstallationKind();
-  if (!kind)
+  if (typeof globalThis.WebSocket === 'undefined') {
     throw Error(
-      `Kingdom can't pair a KCP yet: the '${kcpInstallationKind}' installation kind isn't declared (@inixiative/signet and Kingdom). Log in with --token or --signet instead.`,
+      'KCP pairing requires global WebSocket support (Node >= 22, Node 20 with --experimental-websocket, or Bun).',
     );
+  }
   const url = authorizingServerOrigin(input.url);
   await privateDirectory(input.home);
   const name = installationName(input.name);
   const paired = await pairInstallation({
     url,
     root: input.home,
-    kind,
+    kind: kcpInstallationKind,
     name,
     terms: {
       name,
@@ -154,7 +156,7 @@ export async function pairKcp(input: {
           ...(input.signal ? { signal: input.signal } : {}),
         }).catch((error) =>
           input.onWaiting?.(
-            `Could not auto-link setup code (${error instanceof Error ? error.message : 'failed'}); approve using the link above.`,
+            `Could not auto-link setup code (${error instanceof Error ? error.message : 'failed'}). Approve directly at: ${review.review}`,
           ),
         );
       }
