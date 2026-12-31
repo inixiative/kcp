@@ -16,7 +16,6 @@ import {
   loginWithSignet,
   loginWithToken,
   logout,
-  pairKcp,
   status,
   supportedInstallationKind,
 } from '../src/session';
@@ -30,7 +29,6 @@ import {
   orgOwner,
   token43,
   tribe,
-  viewer,
 } from './fixtures';
 
 const apiToken = `test_user_${'c'.repeat(48)}`;
@@ -92,11 +90,8 @@ beforeAll(() => {
 afterAll(() => kingdom.stop(true));
 
 describe('login', () => {
-  test('browser pairing waits on the kcp installation kind', async () => {
-    expect(supportedInstallationKind()).toBeNull();
-    await expect(
-      pairKcp({ home: await home(), url: 'http://localhost:4100', onReview: () => {} }),
-    ).rejects.toThrow(/'kcp' installation kind/);
+  test('browser pairing recognizes the kcp installation kind', async () => {
+    expect(supportedInstallationKind()).toBe('kcp');
   });
 
   test('--token lists the Signets issued to you, enrolls them once confirmed, and never stores the token', async () => {
@@ -270,7 +265,7 @@ describe('status and logout', () => {
       url,
       loggedIn: true,
       installation: null,
-      pairingSupported: false,
+      pairingSupported: true,
       signets: [
         {
           signetId: id(11),
