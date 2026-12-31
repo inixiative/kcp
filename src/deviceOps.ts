@@ -1,6 +1,15 @@
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { lstat, mkdir, readFile, realpath, rename, stat, writeFile } from 'node:fs/promises';
+import {
+  lstat,
+  mkdir,
+  readdir,
+  readFile,
+  realpath,
+  rename,
+  stat,
+  writeFile,
+} from 'node:fs/promises';
 import { homedir, hostname } from 'node:os';
 import { dirname, join } from 'node:path';
 import {
@@ -42,6 +51,26 @@ export type DeviceOpsDeps = {
 
 const SIGKILL_GRACE_MS = 1_500;
 const ARCHIVE_HEALTH_URL = 'http://127.0.0.1:4700/health';
+const REPO_SCAN_MAX_DEPTH = 4;
+const REPO_SCAN_MAX_DIRS = 600;
+const REPO_SCAN_MAX_MATCHES = 8;
+const REPO_SCAN_BUDGET_MS = 1_500;
+const REPO_SCAN_SKIP_DIRS = new Set([
+  'node_modules',
+  'Library',
+  'Applications',
+  'Pictures',
+  'Movies',
+  'Music',
+  'Downloads',
+  'Public',
+  'dist',
+  'build',
+  'target',
+  'vendor',
+  'coverage',
+  'tmp',
+]);
 
 /**
  * Streams stdout/stderr with a hard cap of `kcpOutputLimit` chars (never killing verbose commands
@@ -168,9 +197,13 @@ const checkArchiveRunning = async (fetchImpl: typeof fetch): Promise<boolean> =>
   }
 };
 
-const hasClaudeKcpWiring = async (userHome: string, cwd: string): Promise<boolean> => {
+const hasClaudeKcpWiring = async (
+  userHome: string,
+  candidateDirs: readonly string[],
+  projectId?: string,
+): Promise<boolean> => {
   const candidates = [
-    join(cwd, '.claude', 'settings.local.json'),
+    ...new Set(candidateDirs.map((dir) => join(dir, '.claude', 'settings.local.json'))),
     join(userHome, '.claude', 'settings.json'),
   ];
   for (const file of candidates) {
@@ -178,11 +211,135 @@ const hasClaudeKcpWiring = async (userHome: string, cwd: string): Promise<boolea
     const read = await readExistingJsonObjectStrict(file);
     if (!read.ok) continue;
     const env = read.data.env;
-    if (env && typeof env === 'object' && 'KINGDOM_URL' in (env as Record<string, unknown>)) {
-      return true;
+    if (!env || typeof env !== 'object' || Array.isArray(env)) continue;
+    const record = env as Record<string, unknown>;
+    if (typeof record.KINGDOM_URL !== 'string' || !record.KINGDOM_URL.trim()) continue;
+    if (projectId) {
+      if (record.KINGDOM_PROJECT_ID === projectId) return true;
+      if (typeof record.KINGDOM_PROJECT_ID === 'string' && file.endsWith('settings.local.json'))
+        return false;
+      continue;
     }
+    return true;
   }
   return false;
+};
+
+const findMatchingRepoPaths = async (
+  exec: CommandRunner,
+  userHome: string,
+  canonicalCwd: string,
+  expectedSlug: string,
+): Promise<string[]> => {
+  const deadline = Date.now() + REPO_SCAN_BUDGET_MS;
+  const visited = new Set<string>();
+  const matches: string[] = [];
+  let scannedDirs = 0;
+
+  const realHome = await realpath(userHome).catch(() => null);
+  const realParent = await realpath(dirname(canonicalCwd)).catch(() => null);
+  const scopedParent = realHome && realParent?.startsWith(`${realHome}/`) ? [realParent] : [];
+
+  const preferredRoots = [
+    ...scopedParent,
+    join(userHome, 'code'),
+    join(userHome, 'Code'),
+    join(userHome, 'projects'),
+    join(userHome, 'Projects'),
+    join(userHome, 'dev'),
+    join(userHome, 'src'),
+    join(userHome, 'repos'),
+    userHome,
+  ];
+
+  const queue: Array<{ dir: string; depth: number }> = [];
+  for (const root of preferredRoots) {
+    const real = await realpath(root).catch(() => null);
+    if (!real || visited.has(real)) continue;
+    visited.add(real);
+    queue.push({ dir: real, depth: 0 });
+  }
+
+  while (
+    queue.length > 0 &&
+    matches.length < REPO_SCAN_MAX_MATCHES &&
+    scannedDirs < REPO_SCAN_MAX_DIRS &&
+    Date.now() < deadline
+  ) {
+    const current = queue.shift();
+    if (!current) break;
+    scannedDirs += 1;
+
+    const entries = await readdir(current.dir, { withFileTypes: true }).catch(() => null);
+    if (!entries) continue;
+
+    if (entries.some((entry) => entry.name === '.git')) {
+      if (current.dir.length <= 1024) {
+        const remote = await exec('git', ['-C', current.dir, 'remote', 'get-url', 'origin'], {
+          timeoutMs: 1_000,
+        });
+        const slug = remote.exitCode === 0 ? parseGitRepoSlug(remote.stdout) : null;
+        if (slug && slug.toLowerCase() === expectedSlug) matches.push(current.dir);
+      }
+      continue;
+    }
+
+    if (current.depth >= REPO_SCAN_MAX_DEPTH) continue;
+    for (const entry of entries) {
+      if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
+      if (entry.name.startsWith('.') || REPO_SCAN_SKIP_DIRS.has(entry.name)) continue;
+      const nextDir = join(current.dir, entry.name);
+      if (visited.has(nextDir)) continue;
+      visited.add(nextDir);
+      queue.push({ dir: nextDir, depth: current.depth + 1 });
+    }
+  }
+
+  return matches;
+};
+
+const resolveWorkingDirectory = async (
+  requested: string | undefined,
+  fallbackCwd: string,
+  fieldLabel: string,
+  verifyFallback = false,
+): Promise<
+  | { ok: true; dir: string }
+  | { ok: false; refusal: 'invalid_request' | 'permission_denied'; message: string }
+> => {
+  if (!requested) {
+    if (!verifyFallback) return { ok: true, dir: fallbackCwd };
+    const info = await stat(fallbackCwd).catch(() => null);
+    if (!info?.isDirectory()) {
+      return {
+        ok: false,
+        refusal: 'invalid_request',
+        message: `${fieldLabel} not found: ${fallbackCwd}`,
+      };
+    }
+    return { ok: true, dir: fallbackCwd };
+  }
+  const linkInfo = await lstat(requested).catch(() => null);
+  if (!linkInfo) {
+    return {
+      ok: false,
+      refusal: 'invalid_request',
+      message: `${fieldLabel} not found: ${requested}`,
+    };
+  }
+  const realTarget = await realpath(requested).catch(() => null);
+  if (!realTarget || realTarget !== requested) {
+    return {
+      ok: false,
+      refusal: 'permission_denied',
+      message: `${fieldLabel} must be an existing non-symlink directory.`,
+    };
+  }
+  const dirInfo = await stat(realTarget).catch(() => null);
+  if (!dirInfo?.isDirectory()) {
+    return { ok: false, refusal: 'invalid_request', message: `${fieldLabel} must be a directory.` };
+  }
+  return { ok: true, dir: realTarget };
 };
 
 const assertNotSymlink = async (target: string): Promise<boolean> => {
@@ -227,25 +384,30 @@ export function makeKcpDeviceHandlers(
   return {
     'device.inspect': async (frame) => {
       const canonicalCwd = await realpath(deps.cwd).catch(() => deps.cwd);
-      const [
-        bunInstalled,
-        dockerAvailable,
-        claudeCliAvailable,
-        gitRemote,
-        archiveRunning,
-        claudeWired,
-      ] = await Promise.all([
-        checkBinary(exec, 'bun', ['--version']),
-        checkBinary(exec, 'docker', ['info']),
-        checkBinary(exec, 'claude', ['--version']),
-        exec('git', ['-C', canonicalCwd, 'remote', 'get-url', 'origin'], { timeoutMs: 3_000 }),
-        checkArchiveRunning(fetchImpl),
-        hasClaudeKcpWiring(userHome, canonicalCwd),
-      ]);
+      const [bunInstalled, dockerAvailable, claudeCliAvailable, gitRemote, archiveRunning] =
+        await Promise.all([
+          checkBinary(exec, 'bun', ['--version']),
+          checkBinary(exec, 'docker', ['info']),
+          checkBinary(exec, 'claude', ['--version']),
+          exec('git', ['-C', canonicalCwd, 'remote', 'get-url', 'origin'], { timeoutMs: 3_000 }),
+          checkArchiveRunning(fetchImpl),
+        ]);
       const repoSlug = gitRemote.exitCode === 0 ? parseGitRepoSlug(gitRemote.stdout) : null;
       const expectedSlug = frame.input.repoSlug?.trim().toLowerCase();
       const repoMatched = Boolean(
         expectedSlug && repoSlug && repoSlug.toLowerCase() === expectedSlug,
+      );
+      let matchedRepoPaths: string[] | undefined;
+      if (expectedSlug) {
+        matchedRepoPaths = repoMatched
+          ? [canonicalCwd]
+          : await findMatchingRepoPaths(exec, userHome, canonicalCwd, expectedSlug);
+      }
+      const claudeCandidateDirs = expectedSlug ? (matchedRepoPaths ?? []) : [canonicalCwd];
+      const claudeWired = await hasClaudeKcpWiring(
+        userHome,
+        claudeCandidateDirs,
+        frame.input.projectId,
       );
       const foundryConnected =
         existsSync(join(userHome, '.foundry', 'daemon.json')) ||
@@ -261,6 +423,7 @@ export function makeKcpDeviceHandlers(
         claudeCliAvailable,
         repoSlug,
         repoMatched,
+        ...(matchedRepoPaths ? { matchedRepoPaths } : {}),
         archiveRunning,
         claudeWired,
         foundryConnected,
@@ -271,7 +434,12 @@ export function makeKcpDeviceHandlers(
       if (frame.input.confirmCapture === false) {
         return relayedOperationRefusal('capture_declined', 'Local session capture was declined.');
       }
-      const cwd = frame.input.repoPath ?? deps.cwd;
+      if (frame.input.setupCode?.startsWith('-')) {
+        return relayedOperationRefusal('invalid_request', 'setupCode must not start with `-`.');
+      }
+      const resolvedCwd = await resolveWorkingDirectory(frame.input.repoPath, deps.cwd, 'repoPath');
+      if (!resolvedCwd.ok) return relayedOperationRefusal(resolvedCwd.refusal, resolvedCwd.message);
+      const cwd = resolvedCwd.dir;
       const archiveArgs = [
         'setup',
         '--kingdom',
@@ -280,6 +448,8 @@ export function makeKcpDeviceHandlers(
         frame.input.organizationId,
         '--kingdom-project-id',
         frame.input.projectId,
+        ...(frame.input.libraryResourceId ? ['--library', frame.input.libraryResourceId] : []),
+        ...(frame.input.setupCode ? [`--setup-code=${frame.input.setupCode}`] : []),
         ...(frame.input.confirmCapture ? ['--yes'] : []),
       ];
       const hasArchive = await checkBinary(exec, 'archive', ['--help']);
@@ -328,6 +498,9 @@ export function makeKcpDeviceHandlers(
           'ownerRef and repository must not start with `-`.',
         );
       }
+      const resolvedCwd = await resolveWorkingDirectory(frame.input.repoPath, deps.cwd, 'repoPath');
+      if (!resolvedCwd.ok) return relayedOperationRefusal(resolvedCwd.refusal, resolvedCwd.message);
+      const cwd = resolvedCwd.dir;
       const foundryArgs = [
         'setup',
         '--yes',
@@ -346,7 +519,7 @@ export function makeKcpDeviceHandlers(
       }
       const command = hasFoundry ? 'foundry-acp' : 'bunx';
       const args = hasFoundry ? foundryArgs : ['@inixiative/foundry-acp@latest', ...foundryArgs];
-      const run = await exec(command, args, { cwd: deps.cwd, timeoutMs: 110_000 });
+      const run = await exec(command, args, { cwd, timeoutMs: 110_000 });
       if (run.timedOut) {
         return relayedOperationRefusal('timed_out', 'foundry-acp setup timed out.');
       }
@@ -362,20 +535,9 @@ export function makeKcpDeviceHandlers(
     },
 
     'claudeCode.wire': async (frame) => {
-      const targetDir = frame.input.repoPath ?? deps.cwd;
-      if (frame.input.repoPath) {
-        const realTarget = await realpath(frame.input.repoPath).catch(() => null);
-        if (!realTarget || realTarget !== frame.input.repoPath) {
-          return relayedOperationRefusal(
-            'permission_denied',
-            'repoPath must be an existing non-symlink directory.',
-          );
-        }
-        const info = await stat(realTarget).catch(() => null);
-        if (!info?.isDirectory()) {
-          return relayedOperationRefusal('invalid_request', 'repoPath must be a directory.');
-        }
-      }
+      const resolvedDir = await resolveWorkingDirectory(frame.input.repoPath, deps.cwd, 'repoPath');
+      if (!resolvedDir.ok) return relayedOperationRefusal(resolvedDir.refusal, resolvedDir.message);
+      const targetDir = resolvedDir.dir;
       const claudeDir = frame.input.repoPath
         ? join(targetDir, '.claude')
         : join(userHome, '.claude');
@@ -448,23 +610,9 @@ export function makeKcpDeviceHandlers(
 
     'command.run': async (frame) => {
       const { command, args, cwd, timeoutMs } = frame.input;
-      const effectiveCwd = cwd ?? deps.cwd;
-      const cwdStat = await stat(effectiveCwd).catch(() => null);
-      if (!cwdStat?.isDirectory()) {
-        return relayedOperationRefusal(
-          'invalid_request',
-          `Working directory not found: ${effectiveCwd}`,
-        );
-      }
-      if (cwd) {
-        const realCwd = await realpath(cwd).catch(() => null);
-        if (!realCwd || realCwd !== cwd) {
-          return relayedOperationRefusal(
-            'permission_denied',
-            `Refusing symlinked working directory: ${cwd}`,
-          );
-        }
-      }
+      const resolvedCwd = await resolveWorkingDirectory(cwd, deps.cwd, 'Working directory', true);
+      if (!resolvedCwd.ok) return relayedOperationRefusal(resolvedCwd.refusal, resolvedCwd.message);
+      const effectiveCwd = resolvedCwd.dir;
       const run = await exec(command, args, {
         cwd: effectiveCwd,
         timeoutMs: Math.min(timeoutMs ?? 30_000, kcpCommandTimeoutLimitMs),
