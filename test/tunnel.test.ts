@@ -127,16 +127,13 @@ describe('makeKcpDeviceHandlers', () => {
     });
   });
 
-  test('device.inspect discovers matchedRepoPaths via .git/config and scopes claudeWired by projectId', async () => {
-    const userHome = await tempDir('kcp-home-scan-');
-    const cwd = join(userHome, 'other-dir');
+  test('device.inspect discovers matchedRepoPaths inside userHome without escaping and scopes claudeWired by projectId', async () => {
+    const parentRoot = await tempDir('kcp-users-');
+    const userHome = join(parentRoot, 'alice');
+    const siblingUserRepo = join(parentRoot, 'bob', 'secret-repo');
     const matchedRepo = join(userHome, 'code', 'acme-web');
-    await mkdir(cwd, { recursive: true });
+    await mkdir(join(siblingUserRepo, '.git'), { recursive: true });
     await mkdir(join(matchedRepo, '.git'), { recursive: true });
-    await Bun.write(
-      join(matchedRepo, '.git', 'config'),
-      '[core]\n\trepositoryformatversion = 0\n[remote "origin"]\n\turl = git@github.com:acme/web.git\n',
-    );
     await Bun.write(
       join(matchedRepo, '.claude', 'settings.local.json'),
       JSON.stringify({
@@ -147,9 +144,23 @@ describe('makeKcpDeviceHandlers', () => {
     const handlers = makeKcpDeviceHandlers({
       url: 'https://api.kingdom.inixiative.com',
       home: await tempDir('kcp-home-'),
-      cwd,
+      cwd: userHome,
       userHome,
-      exec: async () => ({ exitCode: 1, stdout: '', stderr: '', timedOut: false }),
+      exec: async (command, args) => {
+        if (
+          command === 'git' &&
+          args[0] === '-C' &&
+          (args[1] === matchedRepo || args[1] === siblingUserRepo)
+        ) {
+          return {
+            exitCode: 0,
+            stdout: 'git@github.com:acme/web.git\n',
+            stderr: '',
+            timedOut: false,
+          };
+        }
+        return { exitCode: 1, stdout: '', stderr: '', timedOut: false };
+      },
       fetch: Object.assign(async () => new Response('down', { status: 503 }), {
         preconnect: fetch.preconnect,
       }),
@@ -312,8 +323,7 @@ describe('makeKcpDeviceHandlers', () => {
         id(2),
         '--library',
         id(3),
-        '--setup-code',
-        'WXYZ-9999',
+        '--setup-code=WXYZ-9999',
         '--yes',
       ],
     });
@@ -328,7 +338,7 @@ describe('makeKcpDeviceHandlers', () => {
     ).toMatchObject({ ok: false, refusal: 'capture_declined' });
   });
 
-  test('foundry.setup honors repoPath, forwards setupCode, and rejects unsafe inputs', async () => {
+  test('foundry.setup honors repoPath and rejects unsafe inputs', async () => {
     const cwd = await tempDir('kcp-repo-');
     const targetRepo = await tempDir('kcp-foundry-target-');
     const symlinkTarget = join(cwd, 'sym-repo');
@@ -367,7 +377,6 @@ describe('makeKcpDeviceHandlers', () => {
         ownerRef: 'org-user',
         repository: 'acme/web',
         repoPath: targetRepo,
-        setupCode: 'ABCD-1234',
       },
     });
     expect(ok).toMatchObject({ ok: true, result: { connected: true } });
@@ -379,7 +388,6 @@ describe('makeKcpDeviceHandlers', () => {
         `--chorus=${id(5)}`,
         '--owner=org-user',
         '--repository=acme/web',
-        '--setup-code=ABCD-1234',
         '--kingdom=https://api.kingdom.inixiative.com',
       ],
       cwd: targetRepo,

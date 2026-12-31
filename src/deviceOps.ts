@@ -63,8 +63,6 @@ const REPO_SCAN_SKIP_DIRS = new Set([
   'Movies',
   'Music',
   'Downloads',
-  'Desktop',
-  'Documents',
   'Public',
   'dist',
   'build',
@@ -215,36 +213,20 @@ const hasClaudeKcpWiring = async (
     const env = read.data.env;
     if (!env || typeof env !== 'object' || Array.isArray(env)) continue;
     const record = env as Record<string, unknown>;
-    if (!('KINGDOM_URL' in record)) continue;
-    if (projectId && record.KINGDOM_PROJECT_ID !== projectId) continue;
+    if (typeof record.KINGDOM_URL !== 'string' || !record.KINGDOM_URL.trim()) continue;
+    if (projectId) {
+      if (record.KINGDOM_PROJECT_ID === projectId) return true;
+      if (typeof record.KINGDOM_PROJECT_ID === 'string' && file.endsWith('settings.local.json'))
+        return false;
+      continue;
+    }
     return true;
   }
   return false;
 };
 
-const readGitConfigOriginSlug = async (repoDir: string): Promise<string | null> => {
-  const configPath = join(repoDir, '.git', 'config');
-  try {
-    const raw = await readFile(configPath, 'utf8');
-    let inOriginSection = false;
-    for (const rawLine of raw.split(/\r?\n/)) {
-      const line = rawLine.trim();
-      if (!line || line.startsWith('#') || line.startsWith(';')) continue;
-      if (line.startsWith('[')) {
-        inOriginSection = /^\[remote\s+"origin"\]$/i.test(line);
-        continue;
-      }
-      if (!inOriginSection) continue;
-      const urlMatch = /^url\s*=\s*(.+)$/i.exec(line);
-      if (urlMatch?.[1]) return parseGitRepoSlug(urlMatch[1]);
-    }
-  } catch {
-    return null;
-  }
-  return null;
-};
-
 const findMatchingRepoPaths = async (
+  exec: CommandRunner,
   userHome: string,
   canonicalCwd: string,
   expectedSlug: string,
@@ -254,8 +236,12 @@ const findMatchingRepoPaths = async (
   const matches: string[] = [];
   let scannedDirs = 0;
 
+  const realHome = await realpath(userHome).catch(() => null);
+  const realParent = await realpath(dirname(canonicalCwd)).catch(() => null);
+  const scopedParent = realHome && realParent?.startsWith(`${realHome}/`) ? [realParent] : [];
+
   const preferredRoots = [
-    dirname(canonicalCwd),
+    ...scopedParent,
     join(userHome, 'code'),
     join(userHome, 'Code'),
     join(userHome, 'projects'),
@@ -287,12 +273,14 @@ const findMatchingRepoPaths = async (
     const entries = await readdir(current.dir, { withFileTypes: true }).catch(() => null);
     if (!entries) continue;
 
-    if (entries.some((entry) => entry.name === '.git' && entry.isDirectory())) {
-      const slug = await readGitConfigOriginSlug(current.dir);
-      if (slug && slug.toLowerCase() === expectedSlug) {
-        matches.push(current.dir);
+    if (entries.some((entry) => entry.name === '.git')) {
+      if (current.dir.length <= 1024) {
+        const remote = await exec('git', ['-C', current.dir, 'remote', 'get-url', 'origin'], {
+          timeoutMs: 1_000,
+        });
+        const slug = remote.exitCode === 0 ? parseGitRepoSlug(remote.stdout) : null;
+        if (slug && slug.toLowerCase() === expectedSlug) matches.push(current.dir);
       }
-      // Do not descend inside a matched git repository's source tree.
       continue;
     }
 
@@ -310,34 +298,46 @@ const findMatchingRepoPaths = async (
   return matches;
 };
 
-const validateNonSymlinkDirectory = async (
-  target: string,
+const resolveWorkingDirectory = async (
+  requested: string | undefined,
+  fallbackCwd: string,
   fieldLabel: string,
+  verifyFallback = false,
 ): Promise<
   | { ok: true; dir: string }
   | { ok: false; refusal: 'invalid_request' | 'permission_denied'; message: string }
 > => {
-  const info = await lstat(target).catch(() => null);
-  if (!info) {
-    return { ok: false, refusal: 'invalid_request', message: `${fieldLabel} not found: ${target}` };
+  if (!requested) {
+    if (!verifyFallback) return { ok: true, dir: fallbackCwd };
+    const info = await stat(fallbackCwd).catch(() => null);
+    if (!info?.isDirectory()) {
+      return {
+        ok: false,
+        refusal: 'invalid_request',
+        message: `${fieldLabel} not found: ${fallbackCwd}`,
+      };
+    }
+    return { ok: true, dir: fallbackCwd };
   }
-  if (info.isSymbolicLink()) {
+  const linkInfo = await lstat(requested).catch(() => null);
+  if (!linkInfo) {
+    return {
+      ok: false,
+      refusal: 'invalid_request',
+      message: `${fieldLabel} not found: ${requested}`,
+    };
+  }
+  const realTarget = await realpath(requested).catch(() => null);
+  if (!realTarget || realTarget !== requested) {
     return {
       ok: false,
       refusal: 'permission_denied',
       message: `${fieldLabel} must be an existing non-symlink directory.`,
     };
   }
-  if (!info.isDirectory()) {
+  const dirInfo = await stat(realTarget).catch(() => null);
+  if (!dirInfo?.isDirectory()) {
     return { ok: false, refusal: 'invalid_request', message: `${fieldLabel} must be a directory.` };
-  }
-  const realTarget = await realpath(target).catch(() => null);
-  if (!realTarget || realTarget !== target) {
-    return {
-      ok: false,
-      refusal: 'permission_denied',
-      message: `${fieldLabel} must be an existing non-symlink directory.`,
-    };
   }
   return { ok: true, dir: realTarget };
 };
@@ -401,11 +401,12 @@ export function makeKcpDeviceHandlers(
       if (expectedSlug) {
         matchedRepoPaths = repoMatched
           ? [canonicalCwd]
-          : await findMatchingRepoPaths(userHome, canonicalCwd, expectedSlug);
+          : await findMatchingRepoPaths(exec, userHome, canonicalCwd, expectedSlug);
       }
+      const claudeCandidateDirs = expectedSlug ? (matchedRepoPaths ?? []) : [canonicalCwd];
       const claudeWired = await hasClaudeKcpWiring(
         userHome,
-        [canonicalCwd, ...(matchedRepoPaths ?? [])],
+        claudeCandidateDirs,
         frame.input.projectId,
       );
       const foundryConnected =
@@ -433,12 +434,12 @@ export function makeKcpDeviceHandlers(
       if (frame.input.confirmCapture === false) {
         return relayedOperationRefusal('capture_declined', 'Local session capture was declined.');
       }
-      let cwd = deps.cwd;
-      if (frame.input.repoPath) {
-        const checked = await validateNonSymlinkDirectory(frame.input.repoPath, 'repoPath');
-        if (!checked.ok) return relayedOperationRefusal(checked.refusal, checked.message);
-        cwd = checked.dir;
+      if (frame.input.setupCode?.startsWith('-')) {
+        return relayedOperationRefusal('invalid_request', 'setupCode must not start with `-`.');
       }
+      const resolvedCwd = await resolveWorkingDirectory(frame.input.repoPath, deps.cwd, 'repoPath');
+      if (!resolvedCwd.ok) return relayedOperationRefusal(resolvedCwd.refusal, resolvedCwd.message);
+      const cwd = resolvedCwd.dir;
       const archiveArgs = [
         'setup',
         '--kingdom',
@@ -448,7 +449,7 @@ export function makeKcpDeviceHandlers(
         '--kingdom-project-id',
         frame.input.projectId,
         ...(frame.input.libraryResourceId ? ['--library', frame.input.libraryResourceId] : []),
-        ...(frame.input.setupCode ? ['--setup-code', frame.input.setupCode] : []),
+        ...(frame.input.setupCode ? [`--setup-code=${frame.input.setupCode}`] : []),
         ...(frame.input.confirmCapture ? ['--yes'] : []),
       ];
       const hasArchive = await checkBinary(exec, 'archive', ['--help']);
@@ -497,19 +498,15 @@ export function makeKcpDeviceHandlers(
           'ownerRef and repository must not start with `-`.',
         );
       }
-      let cwd = deps.cwd;
-      if (frame.input.repoPath) {
-        const checked = await validateNonSymlinkDirectory(frame.input.repoPath, 'repoPath');
-        if (!checked.ok) return relayedOperationRefusal(checked.refusal, checked.message);
-        cwd = checked.dir;
-      }
+      const resolvedCwd = await resolveWorkingDirectory(frame.input.repoPath, deps.cwd, 'repoPath');
+      if (!resolvedCwd.ok) return relayedOperationRefusal(resolvedCwd.refusal, resolvedCwd.message);
+      const cwd = resolvedCwd.dir;
       const foundryArgs = [
         'setup',
         '--yes',
         `--chorus=${frame.input.chorusResourceId}`,
         `--owner=${frame.input.ownerRef}`,
         ...(frame.input.repository ? [`--repository=${frame.input.repository}`] : []),
-        ...(frame.input.setupCode ? [`--setup-code=${frame.input.setupCode}`] : []),
         `--kingdom=${deps.url}`,
       ];
       const hasFoundry = await checkBinary(exec, 'foundry-acp', ['--help']);
@@ -538,12 +535,9 @@ export function makeKcpDeviceHandlers(
     },
 
     'claudeCode.wire': async (frame) => {
-      let targetDir = deps.cwd;
-      if (frame.input.repoPath) {
-        const checked = await validateNonSymlinkDirectory(frame.input.repoPath, 'repoPath');
-        if (!checked.ok) return relayedOperationRefusal(checked.refusal, checked.message);
-        targetDir = checked.dir;
-      }
+      const resolvedDir = await resolveWorkingDirectory(frame.input.repoPath, deps.cwd, 'repoPath');
+      if (!resolvedDir.ok) return relayedOperationRefusal(resolvedDir.refusal, resolvedDir.message);
+      const targetDir = resolvedDir.dir;
       const claudeDir = frame.input.repoPath
         ? join(targetDir, '.claude')
         : join(userHome, '.claude');
@@ -616,20 +610,9 @@ export function makeKcpDeviceHandlers(
 
     'command.run': async (frame) => {
       const { command, args, cwd, timeoutMs } = frame.input;
-      let effectiveCwd = deps.cwd;
-      if (cwd) {
-        const checked = await validateNonSymlinkDirectory(cwd, 'Working directory');
-        if (!checked.ok) return relayedOperationRefusal(checked.refusal, checked.message);
-        effectiveCwd = checked.dir;
-      } else {
-        const cwdStat = await stat(effectiveCwd).catch(() => null);
-        if (!cwdStat?.isDirectory()) {
-          return relayedOperationRefusal(
-            'invalid_request',
-            `Working directory not found: ${effectiveCwd}`,
-          );
-        }
-      }
+      const resolvedCwd = await resolveWorkingDirectory(cwd, deps.cwd, 'Working directory', true);
+      if (!resolvedCwd.ok) return relayedOperationRefusal(resolvedCwd.refusal, resolvedCwd.message);
+      const effectiveCwd = resolvedCwd.dir;
       const run = await exec(command, args, {
         cwd: effectiveCwd,
         timeoutMs: Math.min(timeoutMs ?? 30_000, kcpCommandTimeoutLimitMs),
