@@ -3,6 +3,7 @@ import { createInterface } from 'node:readline/promises';
 import { parseArgs } from 'node:util';
 import { heldCredentials, installationPaths, SignetHttpError } from '@inixiative/signet';
 import { grantedOperations } from './call';
+import { isClaudeHookEvent, runClaudeHook } from './claudeHook';
 import { defaultKingdomUrl, kcpHome, savedKingdomUrl } from './kingdom';
 import { fetchKingdomReach, formatMap, kingdomMap } from './kingdomReach';
 import { NoOperationsError } from './operations';
@@ -32,6 +33,7 @@ export const usage = `KCP, the Kingdom CLI protocol
   kcp logout [--url URL]
   kcp status [--url URL]
   kcp map [--json] --token -|env [--url URL]
+  kcp hook claude <UserPromptSubmit|PostToolUse> [--on RESOURCE]
 
   kcp operations [INTEGRATION]
   kcp [selectors] call <integration> <operation> [--on RESOURCE] [--input JSON]
@@ -235,6 +237,19 @@ const runDeviceTunnelUntilSignal = async (home: string, url: string) => {
 
 export async function main(argv: readonly string[], env = process.env, io = terminal) {
   const [command, ...rest] = argv;
+  if (command === 'hook') {
+    const [harness, event, ...hookArgs] = rest;
+    if (harness !== 'claude' || !isClaudeHookEvent(event)) return 0;
+    const onIndex = hookArgs.indexOf('--on');
+    const resourceId = onIndex >= 0 ? hookArgs[onIndex + 1] : undefined;
+    const output = await runClaudeHook(event, {
+      env,
+      ...(resourceId ? { resourceId } : {}),
+      readStdin: io.readStdin,
+    });
+    if (output) console.log(JSON.stringify(output));
+    return 0;
+  }
   if (!command || command === 'help' || command === '--help' || command === '-h') {
     console.log(usage);
     return command ? 0 : 1;
@@ -384,5 +399,13 @@ export async function runCli(argv = process.argv.slice(2)) {
         : 'kcp failed; check the Kingdom address and KCP_HOME';
     console.error(redactSecrets(message));
     process.exitCode = 1;
+  } finally {
+    if (argv[0] === 'hook') {
+      const code = typeof process.exitCode === 'number' ? process.exitCode : 0;
+      await new Promise<void>((resolve) => {
+        process.stdout.write('', () => resolve());
+      });
+      process.exit(code);
+    }
   }
 }

@@ -66,7 +66,12 @@ export type Unread = { signetId: string; why: 'unanswered' | 'unreadable' };
  * the `expired`, until they are enrolled again. Those in `unread` may reach more: Kingdom gave no
  * answer for them, or granted something this KCP can't read.
  */
-export async function heldReach(home: string, url: string, holders = new SignetHolders()) {
+export async function heldReach(
+  home: string,
+  url: string,
+  holders = new SignetHolders(),
+  timeoutMs = 10_000,
+) {
   const credentials = await heldCredentials(installationPaths(home, url).directory);
   const expired = credentials.filter(isExpired).map(({ signetId }) => signetId);
   const held = credentials.filter((credential) => !isExpired(credential));
@@ -74,7 +79,7 @@ export async function heldReach(home: string, url: string, holders = new SignetH
     held.map((credential) =>
       holders.get(
         { url, signetId: credential.signetId, credentialFile: credential.credentialFile },
-        10_000,
+        timeoutMs,
       ),
     ),
   );

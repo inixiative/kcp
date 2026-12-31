@@ -22,6 +22,7 @@ import {
   relayedOperationRefusal,
   relayedOperationResult,
 } from '@inixiative/signet';
+import { mergeClaudeCodeHooks } from './claudeHook';
 
 export type ExecResult = {
   exitCode: number | null;
@@ -571,7 +572,30 @@ export function makeKcpDeviceHandlers(
           ? { KINGDOM_CHORUS_RESOURCE_ID: frame.input.chorusResourceId }
           : {}),
       };
-      const updated = { ...existing.data, env: nextEnv };
+      let hookNote: string;
+      let nextHooks: Record<string, unknown> | undefined;
+      if (frame.input.repoPath) {
+        const hasKcp = await checkBinary(exec, 'kcp', ['--help']);
+        if (hasKcp) {
+          const merged = mergeClaudeCodeHooks(existing.data.hooks, frame.input.chorusResourceId);
+          if (!merged.ok) {
+            return relayedOperationRefusal('failed', merged.message);
+          }
+          nextHooks = merged.hooks;
+          hookNote = 'and installed Chorus push hooks';
+        } else {
+          hookNote =
+            'but skipped Chorus push hooks because `kcp` is not on PATH (install `@inixiative/kcp` globally to enable hooks)';
+        }
+      } else {
+        hookNote = '(push hooks are only installed for project-scoped `repoPath` settings)';
+      }
+
+      const updated = {
+        ...existing.data,
+        env: nextEnv,
+        ...(nextHooks ? { hooks: nextHooks } : {}),
+      };
       try {
         await mkdir(dirname(configPath), { recursive: true });
         const tmpPath = `${configPath}.${process.pid}.${Date.now()}.tmp`;
@@ -589,7 +613,7 @@ export function makeKcpDeviceHandlers(
       }
 
       let verified = false;
-      let details = `Wrote Kingdom environment to ${configPath}.`;
+      let details = `Wrote Kingdom environment to ${configPath} ${hookNote}.`;
       if (frame.input.verify !== false) {
         const claudeCheck = await exec('claude', ['--version'], {
           cwd: targetDir,
@@ -597,8 +621,8 @@ export function makeKcpDeviceHandlers(
         });
         verified = claudeCheck.exitCode === 0;
         details = verified
-          ? `Wired ${configPath} and verified Claude Code (${claudeCheck.stdout.trim()}).`
-          : `Wired ${configPath}, but could not verify the \`claude\` CLI on PATH.`;
+          ? `Wired ${configPath} ${hookNote}, and verified Claude Code (${claudeCheck.stdout.trim()}).`
+          : `Wired ${configPath} ${hookNote}, but could not verify the \`claude\` CLI on PATH.`;
       }
       return relayedOperationResult({
         wired: true,

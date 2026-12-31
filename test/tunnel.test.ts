@@ -195,37 +195,56 @@ describe('makeKcpDeviceHandlers', () => {
     });
   });
 
-  test('claudeCode.wire preserves valid JSON, refuses malformed JSON, and refuses symlinks', async () => {
+  test('claudeCode.wire installs project-scoped push hooks only with repoPath + kcp on PATH, preserves JSON, and refuses malformed/symlinks', async () => {
     const cwd = await tempDir('kcp-repo-');
     const userHome = await tempDir('kcp-user-');
     const kcpHomeDir = await tempDir('kcp-home-');
-    const settingsFile = join(userHome, '.claude', 'settings.json');
+    const globalSettings = join(userHome, '.claude', 'settings.json');
+    const repoSettings = join(cwd, '.claude', 'settings.local.json');
     await Bun.write(
-      settingsFile,
-      JSON.stringify({ model: 'claude-sonnet', env: { EXISTING: 'keep' } }),
+      globalSettings,
+      JSON.stringify({
+        model: 'claude-sonnet',
+        env: { EXISTING: 'keep' },
+      }),
+    );
+    await Bun.write(
+      repoSettings,
+      JSON.stringify({
+        model: 'claude-sonnet',
+        env: { EXISTING: 'keep' },
+        hooks: {
+          UserPromptSubmit: [{ hooks: [{ type: 'command', command: 'echo custom' }] }],
+        },
+      }),
     );
 
+    let kcpAvailable = true;
     const handlers = makeKcpDeviceHandlers({
       url: 'https://api.kingdom.inixiative.com',
       home: kcpHomeDir,
       cwd,
       userHome,
-      exec: async (cmd) =>
-        cmd === 'claude'
-          ? { exitCode: 0, stdout: '2.1.4 (Claude Code)\n', stderr: '', timedOut: false }
-          : { exitCode: 1, stdout: '', stderr: '', timedOut: false },
+      exec: async (cmd) => {
+        if (cmd === 'claude')
+          return { exitCode: 0, stdout: '2.1.4 (Claude Code)\n', stderr: '', timedOut: false };
+        if (cmd === 'kcp' && kcpAvailable)
+          return { exitCode: 0, stdout: 'KCP usage', stderr: '', timedOut: false };
+        return { exitCode: 1, stdout: '', stderr: '', timedOut: false };
+      },
     });
 
-    const outcome = await handlers['claudeCode.wire']?.({
+    // Global (no repoPath): writes env ONLY — never installs machine-wide hooks.
+    const globalOutcome = await handlers['claudeCode.wire']?.({
       ...baseFrame,
       operation: 'claudeCode.wire',
       input: { projectId: id(50), chorusResourceId: id(51), verify: true },
     });
-    expect(outcome).toMatchObject({
+    expect(globalOutcome).toMatchObject({
       ok: true,
-      result: { wired: true, verified: true, configPath: settingsFile },
+      result: { wired: true, verified: true, configPath: globalSettings },
     });
-    expect(JSON.parse(await readFile(settingsFile, 'utf8'))).toEqual({
+    expect(JSON.parse(await readFile(globalSettings, 'utf8'))).toEqual({
       model: 'claude-sonnet',
       env: {
         EXISTING: 'keep',
@@ -236,23 +255,92 @@ describe('makeKcpDeviceHandlers', () => {
       },
     });
 
+    // Project-scoped (repoPath + kcp on PATH): installs idempotent hooks with --on <resourceId>.
+    const repoOutcome = await handlers['claudeCode.wire']?.({
+      ...baseFrame,
+      operation: 'claudeCode.wire',
+      input: { projectId: id(50), chorusResourceId: id(51), repoPath: cwd, verify: false },
+    });
+    expect(repoOutcome).toMatchObject({
+      ok: true,
+      result: { wired: true, verified: false, configPath: repoSettings },
+    });
+    await handlers['claudeCode.wire']?.({
+      ...baseFrame,
+      operation: 'claudeCode.wire',
+      input: { projectId: id(50), chorusResourceId: id(51), repoPath: cwd, verify: false },
+    });
+    expect(JSON.parse(await readFile(repoSettings, 'utf8'))).toEqual({
+      model: 'claude-sonnet',
+      env: {
+        EXISTING: 'keep',
+        KINGDOM_URL: 'https://api.kingdom.inixiative.com',
+        KCP_HOME: kcpHomeDir,
+        KINGDOM_PROJECT_ID: id(50),
+        KINGDOM_CHORUS_RESOURCE_ID: id(51),
+      },
+      hooks: {
+        UserPromptSubmit: [
+          { hooks: [{ type: 'command', command: 'echo custom' }] },
+          {
+            hooks: [
+              {
+                type: 'command',
+                command: `kcp hook claude UserPromptSubmit --on ${id(51)}`,
+                timeout: 15,
+              },
+            ],
+          },
+        ],
+        PostToolUse: [
+          {
+            matcher: 'Edit|Write|MultiEdit|NotebookEdit|Bash',
+            hooks: [
+              {
+                type: 'command',
+                command: `kcp hook claude PostToolUse --on ${id(51)}`,
+                timeout: 10,
+              },
+            ],
+          },
+        ],
+      },
+    });
+
+    // Project-scoped when `kcp` is not on PATH: skips hooks cleanly and says why in details.
+    kcpAvailable = false;
+    const repoNoKcp = await tempDir('kcp-repo-nokcp-');
+    const noKcpOutcome = await handlers['claudeCode.wire']?.({
+      ...baseFrame,
+      operation: 'claudeCode.wire',
+      input: { projectId: id(50), chorusResourceId: id(51), repoPath: repoNoKcp, verify: false },
+    });
+    expect(noKcpOutcome).toMatchObject({
+      ok: true,
+      result: { wired: true, details: expect.stringContaining('not on PATH') },
+    });
+    expect(
+      JSON.parse(await readFile(join(repoNoKcp, '.claude', 'settings.local.json'), 'utf8')).hooks,
+    ).toBeUndefined();
+
     // Malformed JSON must not be wiped.
-    await Bun.write(settingsFile, '{ broken json');
+    await Bun.write(globalSettings, '{ broken json');
     const badJson = await handlers['claudeCode.wire']?.({
       ...baseFrame,
       operation: 'claudeCode.wire',
       input: { projectId: id(50), verify: false },
     });
     expect(badJson).toMatchObject({ ok: false, refusal: 'failed' });
-    expect(await readFile(settingsFile, 'utf8')).toBe('{ broken json');
+    expect(await readFile(globalSettings, 'utf8')).toBe('{ broken json');
 
     // Symlinked .claude directory in repoPath must be refused.
+    const symlinkRepo = await tempDir('kcp-repo-sym-');
     const outside = await tempDir('kcp-outside-');
-    await symlink(outside, join(cwd, '.claude'));
+    await symlink(outside, join(symlinkRepo, '.claude'));
     const symlinkAttempt = await handlers['claudeCode.wire']?.({
       ...baseFrame,
       operation: 'claudeCode.wire',
-      input: { projectId: id(50), repoPath: cwd, verify: false },
+      input: { projectId: id(50), repoPath: symlinkRepo, verify: false },
     });
     expect(symlinkAttempt).toMatchObject({ ok: false, refusal: 'permission_denied' });
   });
