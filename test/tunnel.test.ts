@@ -202,7 +202,13 @@ describe('makeKcpDeviceHandlers', () => {
     const settingsFile = join(userHome, '.claude', 'settings.json');
     await Bun.write(
       settingsFile,
-      JSON.stringify({ model: 'claude-sonnet', env: { EXISTING: 'keep' } }),
+      JSON.stringify({
+        model: 'claude-sonnet',
+        env: { EXISTING: 'keep' },
+        hooks: {
+          UserPromptSubmit: [{ hooks: [{ type: 'command', command: 'echo custom' }] }],
+        },
+      }),
     );
 
     const handlers = makeKcpDeviceHandlers({
@@ -225,6 +231,12 @@ describe('makeKcpDeviceHandlers', () => {
       ok: true,
       result: { wired: true, verified: true, configPath: settingsFile },
     });
+    // Re-running claudeCode.wire must be idempotent (no duplicate KCP hook entries).
+    await handlers['claudeCode.wire']?.({
+      ...baseFrame,
+      operation: 'claudeCode.wire',
+      input: { projectId: id(50), chorusResourceId: id(51), verify: false },
+    });
     expect(JSON.parse(await readFile(settingsFile, 'utf8'))).toEqual({
       model: 'claude-sonnet',
       env: {
@@ -233,6 +245,23 @@ describe('makeKcpDeviceHandlers', () => {
         KCP_HOME: kcpHomeDir,
         KINGDOM_PROJECT_ID: id(50),
         KINGDOM_CHORUS_RESOURCE_ID: id(51),
+      },
+      hooks: {
+        UserPromptSubmit: [
+          { hooks: [{ type: 'command', command: 'echo custom' }] },
+          {
+            hooks: [{ type: 'command', command: 'kcp hook claude UserPromptSubmit', timeout: 15 }],
+          },
+        ],
+        PostToolUse: [
+          {
+            matcher: 'Edit|Write|MultiEdit|NotebookEdit|Bash',
+            hooks: [{ type: 'command', command: 'kcp hook claude PostToolUse', timeout: 10 }],
+          },
+        ],
+        SubagentStart: [
+          { hooks: [{ type: 'command', command: 'kcp hook claude SubagentStart', timeout: 10 }] },
+        ],
       },
     });
 

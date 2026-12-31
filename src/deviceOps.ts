@@ -22,6 +22,7 @@ import {
   relayedOperationRefusal,
   relayedOperationResult,
 } from '@inixiative/signet';
+import { mergeClaudeCodeHooks } from './claudeHook';
 
 export type ExecResult = {
   exitCode: number | null;
@@ -571,7 +572,8 @@ export function makeKcpDeviceHandlers(
           ? { KINGDOM_CHORUS_RESOURCE_ID: frame.input.chorusResourceId }
           : {}),
       };
-      const updated = { ...existing.data, env: nextEnv };
+      const nextHooks = mergeClaudeCodeHooks(existing.data.hooks);
+      const updated = { ...existing.data, env: nextEnv, hooks: nextHooks };
       try {
         await mkdir(dirname(configPath), { recursive: true });
         const tmpPath = `${configPath}.${process.pid}.${Date.now()}.tmp`;
