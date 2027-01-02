@@ -156,9 +156,13 @@ describe('--token', () => {
 describe('logout', () => {
   test('a withdrawal Kingdom refused fails the command and says what to do in Kingdom', async () => {
     const home = await kcpEnv({ KINGDOM_TOKEN: token });
+    const daemonHomeDir = await mkdtemp(join(tmpdir(), 'kcp-cli-daemon-'));
+    homes.push(daemonHomeDir);
     await main(['login', '--token', 'env', '--signet', id(11), '--url', url], home, io());
     const errors = spies[1];
-    expect(await main(['logout', '--url', url], home, io())).toBe(1);
+    expect(
+      await main(['logout', '--url', url], home, io(), { daemonHomeDir, skipOsUnits: true }),
+    ).toBe(1);
     const said = errors?.mock.calls.map((call) => String(call[0])).join('\n') ?? '';
     expect(said).toContain('decline it in Kingdom');
     expect(said).toContain(`Revoke in Kingdom: Signet ${id(11)}`);

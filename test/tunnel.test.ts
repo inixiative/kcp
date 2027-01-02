@@ -621,6 +621,9 @@ describe('makeKcpDeviceHandlers', () => {
       'archive.setup',
       'claudeCode.wire',
       'command.run',
+      'daemon.configure',
+      'daemon.status',
+      'daemon.update',
       'device.inspect',
       'foundry.setup',
     ]);
@@ -716,6 +719,83 @@ describe('connectDeviceTunnel', () => {
       });
       expect(events[0]?.kind).toBe('connected');
       expect(events.some((event) => event.kind === 'operation.done' && event.ok)).toBe(true);
+    } finally {
+      server.stop(true);
+    }
+  });
+
+  test('beginDrain refuses new requests with schema-valid refusal and message without errors', async () => {
+    const home = await tempDir('kcp-drain-home-');
+    const cwd = await tempDir('kcp-drain-cwd-');
+    const responses: Record<string, unknown>[] = [];
+    const errors: unknown[] = [];
+    const controller = new AbortController();
+
+    const server = Bun.serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      fetch(req, srv) {
+        const path = new URL(req.url).pathname;
+        if (path === '/api/v1/access/nonce') {
+          return Response.json({ data: { nonce: token43('n') } });
+        }
+        if (srv.upgrade(req)) return;
+        return new Response('not found', { status: 404 });
+      },
+      websocket: {
+        open(ws) {
+          ws.send(JSON.stringify({ type: 'connected' }));
+        },
+        message(ws, raw) {
+          const frame = JSON.parse(String(raw)) as Record<string, unknown>;
+          if (frame.action === 'authenticateInstallation') {
+            ws.send(JSON.stringify({ type: 'installation' }));
+            ws.send(
+              JSON.stringify({
+                type: 'operation.request',
+                requestId: id(97),
+                signetId: id(98),
+                acceptedRevision: 1,
+                deviceId: 'dev_ws_drain',
+                operation: 'device.inspect',
+                input: {},
+              }),
+            );
+            return;
+          }
+          if (frame.action === 'operation.response') {
+            responses.push(frame);
+            controller.abort();
+          }
+        },
+      },
+    });
+
+    try {
+      const url = `http://127.0.0.1:${server.port}`;
+      await installationDirectory(home, url);
+      const outcome = await connectDeviceTunnel({
+        home,
+        url,
+        cwd,
+        signal: controller.signal,
+        onControl: (control) => {
+          control.beginDrain();
+        },
+        onError: (error) => errors.push(error),
+      });
+      expect(outcome).toEqual({ reason: 'aborted' });
+      expect(errors).toEqual([]);
+      expect(responses).toHaveLength(1);
+      expect(responses[0]).toMatchObject({
+        action: 'operation.response',
+        requestId: id(97),
+        outcome: {
+          ok: false,
+          refusal: 'failed',
+          message: 'KCP is restarting onto a new release; retry shortly.',
+        },
+      });
     } finally {
       server.stop(true);
     }

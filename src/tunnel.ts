@@ -7,6 +7,7 @@ import {
   InstallationSocket,
   installationDirectory,
   makeRelayedOperations,
+  relayedOperationRefusal,
 } from '@inixiative/signet';
 import { type DeviceOpsDeps, makeKcpDeviceHandlers } from './deviceOps';
 
@@ -17,19 +18,26 @@ export type TunnelEvent =
   | { kind: 'disconnected' }
   | { kind: 'revoked' };
 
+export type TunnelControl = {
+  readonly activeWorkCount: () => number;
+  readonly beginDrain: () => void;
+};
+
 export type ConnectDeviceTunnelInput = {
   home: string;
   url: string;
   cwd?: string;
   onEvent?: (event: TunnelEvent) => void;
   onError?: (error: unknown) => void;
+  onControl?: (control: TunnelControl) => void;
   signal?: AbortSignal;
   WebSocket?: typeof WebSocket;
   deps?: Partial<DeviceOpsDeps>;
 };
 
-const wrapWithLogging = (
+const wrapWithTracking = (
   operations: BoundRelayedOperations,
+  state: { inFlight: number; draining: boolean },
   onEvent?: (event: TunnelEvent) => void,
 ): BoundRelayedOperations =>
   Object.fromEntries(
@@ -43,6 +51,23 @@ const wrapWithLogging = (
                 frame && typeof frame === 'object' && 'requestId' in frame
                   ? String((frame as { requestId: unknown }).requestId)
                   : 'unknown';
+              if (state.draining) {
+                onEvent?.({
+                  kind: 'operation.done',
+                  operation,
+                  requestId,
+                  ok: false,
+                  refusal: 'failed',
+                });
+                respond(
+                  relayedOperationRefusal(
+                    'failed',
+                    'KCP is restarting onto a new release; retry shortly.',
+                  ),
+                );
+                return;
+              }
+              state.inFlight++;
               onEvent?.({ kind: 'operation.start', operation, requestId });
               let answered = false;
               try {
@@ -68,6 +93,8 @@ const wrapWithLogging = (
                   });
                 }
                 throw error;
+              } finally {
+                state.inFlight = Math.max(0, state.inFlight - 1);
               }
             },
           }
@@ -95,8 +122,10 @@ export async function connectDeviceTunnel(input: ConnectDeviceTunnelInput): Prom
     cwd: input.cwd ?? process.cwd(),
     ...input.deps,
   });
-  const operations = wrapWithLogging(
+  const trackState = { inFlight: 0, draining: false };
+  const operations = wrapWithTracking(
     makeRelayedOperations(kcpRelayedOperations, handlers),
+    trackState,
     input.onEvent,
   );
 
@@ -134,6 +163,13 @@ export async function connectDeviceTunnel(input: ConnectDeviceTunnelInput): Prom
         finish('revoked');
       },
       onError: input.onError,
+    });
+
+    input.onControl?.({
+      activeWorkCount: () => trackState.inFlight,
+      beginDrain: () => {
+        trackState.draining = true;
+      },
     });
 
     if (input.signal?.aborted) {

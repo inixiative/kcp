@@ -1,9 +1,11 @@
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline/promises';
 import { parseArgs } from 'node:util';
+import type { DaemonOptions } from '@inixiative/daemon';
 import { heldCredentials, installationPaths, SignetHttpError } from '@inixiative/signet';
 import { grantedOperations } from './call';
 import { isClaudeHookEvent, runClaudeHook } from './claudeHook';
+import { installKcpDaemon, uninstallKcpDaemon } from './daemon';
 import { defaultKingdomUrl, kcpHome, savedKingdomUrl } from './kingdom';
 import { fetchKingdomReach, formatMap, kingdomMap } from './kingdomReach';
 import { NoOperationsError } from './operations';
@@ -24,7 +26,7 @@ import { connectDeviceTunnel, type TunnelEvent } from './tunnel';
 
 export const usage = `KCP, the Kingdom CLI protocol
 
-  kcp setup [--code CODE] [--url URL] [--name NAME] [--organization SLUG|ID] [--no-open]
+  kcp setup [--code CODE] [--url URL] [--name NAME] [--organization SLUG|ID] [--no-open] [--foreground]
   kcp connect [--url URL]
   kcp login [--url URL] [--name NAME] [--organization SLUG|ID] [--no-open]
   kcp login --token -|env [--signet SIGNET_ID | --yes] [--url URL]
@@ -44,7 +46,8 @@ export const usage = `KCP, the Kingdom CLI protocol
     --signet SIGNET_ID  that exact grant
 
   kcp setup pairs this computer with Kingdom (auto-linking to Setup when --code is passed) and
-  keeps a live InstallationSocket tunnel open for Signet-admitted setup actions until you exit.
+  installs KCP as a persistent auto-updating background service via @inixiative/daemon
+  (pass --foreground to run the tunnel in this terminal instead; disable anytime with \`daemon disable kcp\`).
   kcp operations prints every call this machine's Signets grant, where each may go and the input
   it takes. kcp call makes one, on any integration: Kingdom runs it and holds the credential.
 
@@ -68,6 +71,7 @@ const sessionOptions = {
   yes: { type: 'boolean' },
   json: { type: 'boolean' },
   'no-open': { type: 'boolean' },
+  foreground: { type: 'boolean' },
 } as const;
 
 /** The terminal: stdin's whole text, one answered line, and whether a person can answer. */
@@ -235,7 +239,12 @@ const runDeviceTunnelUntilSignal = async (home: string, url: string) => {
   }
 };
 
-export async function main(argv: readonly string[], env = process.env, io = terminal) {
+export async function main(
+  argv: readonly string[],
+  env = process.env,
+  io = terminal,
+  daemonOptions?: DaemonOptions,
+) {
   const [command, ...rest] = argv;
   if (command === 'hook') {
     const [harness, event, ...hookArgs] = rest;
@@ -292,7 +301,32 @@ export async function main(argv: readonly string[], env = process.env, io = term
         noOpen: values['no-open'],
       });
     }
-    return runDeviceTunnelUntilSignal(home, url);
+    if (values.foreground || (process.platform !== 'darwin' && process.platform !== 'linux')) {
+      return runDeviceTunnelUntilSignal(home, url);
+    }
+    try {
+      const reg = await installKcpDaemon({
+        home,
+        url,
+        ...(daemonOptions ? { daemonOptions } : {}),
+      });
+      const runtimeLabel = reg.runtimeVersion
+        ? `${reg.manifest.runtime} ${reg.runtimeVersion}`
+        : reg.manifest.runtime;
+      console.error(
+        `✓ KCP background service installed (${runtimeLabel}, auto-updates ${reg.autoUpdate}).`,
+      );
+      console.error('  You can close this terminal — KCP stays connected in the background.');
+      console.error(
+        '  Manage anytime with: npx @inixiative/daemon status kcp | npx @inixiative/daemon disable kcp',
+      );
+      return 0;
+    } catch (error) {
+      console.error(
+        `Could not install background daemon (${error instanceof Error ? error.message : String(error)}); running in foreground instead.`,
+      );
+      return runDeviceTunnelUntilSignal(home, url);
+    }
   }
 
   if (command === 'connect') {
@@ -348,6 +382,7 @@ export async function main(argv: readonly string[], env = process.env, io = term
     return 0;
   }
   if (command === 'logout') {
+    await uninstallKcpDaemon(daemonOptions);
     const removed = await logout(home, url);
     console.error("Removed this machine's key and Signets.");
     if (removed.withdrawError)

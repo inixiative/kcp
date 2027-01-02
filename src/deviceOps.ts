@@ -13,6 +13,12 @@ import {
 import { homedir, hostname } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import {
+  applyServiceSettings,
+  type DaemonOptions,
+  fetchDaemonStatus,
+  triggerServiceUpdate,
+} from '@inixiative/daemon';
+import {
   kcpCommandTimeoutLimitMs,
   kcpOutputLimit,
   type kcpRelayedOperations,
@@ -23,6 +29,7 @@ import {
   relayedOperationResult,
 } from '@inixiative/signet';
 import { mergeClaudeCodeHooks } from './claudeHook';
+import { toKcpDaemonServiceStatus } from './daemon';
 
 export type ExecResult = {
   exitCode: number | null;
@@ -48,6 +55,10 @@ export type DeviceOpsDeps = {
   platform?: NodeJS.Platform;
   hostname?: string;
   nodeVersion?: string;
+  /** When true (running inside background launchd/systemd unit), setup ops require explicit `repoPath`. */
+  daemonMode?: boolean;
+  /** Optional `@inixiative/daemon` options (used in tests for isolated daemon home / mock OS manager). */
+  daemonOptions?: DaemonOptions;
 };
 
 const SIGKILL_GRACE_MS = 1_500;
@@ -437,8 +448,8 @@ export function makeKcpDeviceHandlers(
         frame.input.projectId,
       );
       const foundryConnected =
-        existsSync(join(userHome, '.foundry', 'daemon.json')) ||
-        existsSync(join(userHome, '.foundry', 'config.json'));
+        existsSync(join(userHome, '.foundry', 'acp-launch.json')) ||
+        existsSync(join(userHome, '.foundry', 'home', '.foundry', 'settings.json'));
 
       return relayedOperationResult({
         platform,
@@ -463,6 +474,12 @@ export function makeKcpDeviceHandlers(
       }
       if (frame.input.setupCode?.startsWith('-')) {
         return relayedOperationRefusal('invalid_request', 'setupCode must not start with `-`.');
+      }
+      if (deps.daemonMode && !frame.input.repoPath) {
+        return relayedOperationRefusal(
+          'invalid_request',
+          'archive.setup requires an explicit repoPath when KCP runs as a background daemon.',
+        );
       }
       const resolvedCwd = await resolveWorkingDirectory(frame.input.repoPath, deps.cwd, 'repoPath');
       if (!resolvedCwd.ok) return relayedOperationRefusal(resolvedCwd.refusal, resolvedCwd.message);
@@ -543,6 +560,12 @@ export function makeKcpDeviceHandlers(
         return relayedOperationRefusal(
           'invalid_request',
           'ownerRef and repository must not start with `-`.',
+        );
+      }
+      if (deps.daemonMode && !frame.input.repoPath) {
+        return relayedOperationRefusal(
+          'invalid_request',
+          'foundry.setup requires an explicit repoPath when KCP runs as a background daemon.',
         );
       }
       const resolvedCwd = await resolveWorkingDirectory(frame.input.repoPath, deps.cwd, 'repoPath');
@@ -680,6 +703,67 @@ export function makeKcpDeviceHandlers(
         configPath,
         details: details.slice(0, 2_000),
       });
+    },
+
+    'daemon.status': async (frame) => {
+      try {
+        const statuses = await fetchDaemonStatus(frame.input.service, deps.daemonOptions);
+        return relayedOperationResult({
+          services: statuses.map(toKcpDaemonServiceStatus),
+        });
+      } catch (error) {
+        return relayedOperationRefusal(
+          'failed',
+          error instanceof Error ? error.message : 'Failed to read daemon status.',
+        );
+      }
+    },
+
+    'daemon.configure': async (frame) => {
+      if (deps.daemonMode && frame.input.service === 'kcp' && frame.input.enabled === false) {
+        return relayedOperationRefusal(
+          'invalid_request',
+          'Cannot disable kcp over its own tunnel; run `npx @inixiative/daemon disable kcp` locally.',
+        );
+      }
+      try {
+        const updated = await applyServiceSettings(
+          frame.input.service,
+          {
+            ...(frame.input.enabled !== undefined ? { enabled: frame.input.enabled } : {}),
+            ...(frame.input.autoUpdate !== undefined ? { autoUpdate: frame.input.autoUpdate } : {}),
+            ...(frame.input.updateCheckSeconds !== undefined
+              ? { updateCheckSeconds: frame.input.updateCheckSeconds }
+              : {}),
+          },
+          deps.daemonOptions,
+        );
+        return relayedOperationResult({
+          service: toKcpDaemonServiceStatus(updated),
+        });
+      } catch (error) {
+        return relayedOperationRefusal(
+          'failed',
+          error instanceof Error ? error.message : 'Failed to configure daemon service.',
+        );
+      }
+    },
+
+    'daemon.update': async (frame) => {
+      try {
+        const outcome = await triggerServiceUpdate(frame.input.service, deps.daemonOptions);
+        return relayedOperationResult({
+          service: outcome.serviceId,
+          state: outcome.state,
+          ...('target' in outcome && outcome.target ? { target: outcome.target } : {}),
+          ...('detail' in outcome && outcome.detail ? { detail: outcome.detail } : {}),
+        });
+      } catch (error) {
+        return relayedOperationRefusal(
+          'failed',
+          error instanceof Error ? error.message : 'Failed to trigger daemon update.',
+        );
+      }
     },
 
     'command.run': async (frame) => {
