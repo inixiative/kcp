@@ -321,9 +321,7 @@ export async function main(
         `✓ KCP background service installed (${runtimeLabel}, auto-updates ${reg.autoUpdate}).`,
       );
       console.error('  You can close this terminal — KCP stays connected in the background.');
-      console.error(
-        '  Manage anytime with: kcp daemon status | kcp daemon disable (or daemon status)',
-      );
+      console.error('  Manage anytime with: kcp daemon status | kcp daemon disable');
       return 0;
     } catch (error) {
       console.error(
@@ -412,7 +410,7 @@ export async function main(
     const kcpDaemon = daemonStatuses[0];
     print({
       ...current,
-      daemon: kcpDaemon ? toKcpDaemonServiceStatus({ ...kcpDaemon, id: 'kcp' }) : null,
+      daemon: kcpDaemon ? toKcpDaemonServiceStatus(kcpDaemon) : null,
     });
     return current.loggedIn ? 0 : 1;
   }

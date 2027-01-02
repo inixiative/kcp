@@ -730,7 +730,7 @@ export function makeKcpDeviceHandlers(
       if (deps.daemonMode && frame.input.service === 'kcp' && frame.input.enabled === false) {
         return relayedOperationRefusal(
           'invalid_request',
-          'Cannot disable kcp over its own tunnel; run `kcp daemon disable` (or `daemon disable kcp`) locally.',
+          'Cannot disable kcp over its own tunnel; run `kcp daemon disable` locally.',
         );
       }
       try {
@@ -746,7 +746,7 @@ export function makeKcpDeviceHandlers(
           deps.daemonOptions,
         );
         return relayedOperationResult({
-          service: toKcpDaemonServiceStatus({ ...updated, id: frame.input.service }),
+          service: toKcpDaemonServiceStatus(updated),
         });
       } catch (error) {
         return relayedOperationRefusal(
@@ -760,10 +760,12 @@ export function makeKcpDeviceHandlers(
       try {
         const outcome = await triggerServiceUpdate(frame.input.service, deps.daemonOptions);
         return relayedOperationResult({
-          service: frame.input.service,
+          service: outcome.serviceId,
           state: outcome.state,
           ...('target' in outcome && outcome.target ? { target: outcome.target } : {}),
-          ...('detail' in outcome && outcome.detail ? { detail: outcome.detail } : {}),
+          ...('detail' in outcome && outcome.detail
+            ? { detail: outcome.detail.slice(0, 1_000) }
+            : {}),
         });
       } catch (error) {
         return relayedOperationRefusal(
