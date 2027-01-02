@@ -536,16 +536,17 @@ export function makeKcpDeviceHandlers(
         ...(frame.input.repository ? [`--repository=${frame.input.repository}`] : []),
         `--kingdom=${deps.url}`,
       ];
-      const hasFoundry = await checkBinary(exec, 'foundry-acp', ['--help']);
-      const hasBun = hasFoundry ? false : await checkBinary(exec, 'bun', ['--version']);
-      if (!hasFoundry && !hasBun) {
+      const hasBun = await checkBinary(exec, 'bun', ['--version']);
+      const hasFoundry = hasBun ? false : await checkBinary(exec, 'foundry-acp', ['--help']);
+      if (!hasBun && !hasFoundry) {
         return relayedOperationRefusal(
           'prerequisite_missing',
-          'Foundry ACP requires `foundry-acp` or `bun` on PATH.',
+          'Foundry ACP requires `bun` or `foundry-acp` on PATH.',
         );
       }
-      const command = hasFoundry ? 'foundry-acp' : 'bunx';
-      const args = hasFoundry ? foundryArgs : ['@inixiative/foundry-acp@latest', ...foundryArgs];
+      // why: prefer `bunx @inixiative/foundry-acp@latest` so re-running setup upgrades stale global installs
+      const command = hasBun ? 'bunx' : 'foundry-acp';
+      const args = hasBun ? ['@inixiative/foundry-acp@latest', ...foundryArgs] : foundryArgs;
       const run = await exec(command, args, { cwd, timeoutMs: 110_000 });
       if (run.timedOut) {
         return relayedOperationRefusal('timed_out', 'foundry-acp setup timed out.');

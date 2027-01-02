@@ -498,8 +498,9 @@ describe('makeKcpDeviceHandlers', () => {
     });
     expect(ok).toMatchObject({ ok: true, result: { connected: true } });
     expect(recorded[1]).toEqual({
-      command: 'foundry-acp',
+      command: 'bunx',
       args: [
+        '@inixiative/foundry-acp@latest',
         'setup',
         '--yes',
         `--chorus=${id(5)}`,
@@ -508,6 +509,35 @@ describe('makeKcpDeviceHandlers', () => {
         '--kingdom=https://api.kingdom.inixiative.com',
       ],
       cwd: targetRepo,
+    });
+
+    // Falls back to local foundry-acp when bun is unavailable.
+    const fallbackRecorded: Array<{ command: string; args: readonly string[] }> = [];
+    const fallbackHandlers = makeKcpDeviceHandlers({
+      url: 'https://api.kingdom.inixiative.com',
+      home: await tempDir('kcp-home-'),
+      cwd,
+      exec: async (command, args) => {
+        fallbackRecorded.push({ command, args });
+        if (command === 'bun') return { exitCode: 1, stdout: '', stderr: '', timedOut: false };
+        return { exitCode: 0, stdout: 'connected', stderr: '', timedOut: false };
+      },
+    });
+    const fallbackOk = await fallbackHandlers['foundry.setup']?.({
+      ...baseFrame,
+      operation: 'foundry.setup',
+      input: { chorusResourceId: id(5), ownerRef: 'org-user', repoPath: targetRepo },
+    });
+    expect(fallbackOk).toMatchObject({ ok: true, result: { connected: true } });
+    expect(fallbackRecorded.at(-1)).toEqual({
+      command: 'foundry-acp',
+      args: [
+        'setup',
+        '--yes',
+        `--chorus=${id(5)}`,
+        '--owner=org-user',
+        '--kingdom=https://api.kingdom.inixiative.com',
+      ],
     });
   });
 
