@@ -479,16 +479,17 @@ export function makeKcpDeviceHandlers(
         ...(frame.input.setupCode ? [`--setup-code=${frame.input.setupCode}`] : []),
         ...(frame.input.confirmCapture ? ['--yes'] : []),
       ];
-      const hasArchive = await checkBinary(exec, 'archive', ['--help']);
-      const hasBun = hasArchive ? false : await checkBinary(exec, 'bun', ['--version']);
-      if (!hasArchive && !hasBun) {
+      const hasBun = await checkBinary(exec, 'bun', ['--version']);
+      const hasArchive = hasBun ? false : await checkBinary(exec, 'archive', ['--help']);
+      if (!hasBun && !hasArchive) {
         return relayedOperationRefusal(
           'prerequisite_missing',
-          'Local Archive requires `archive` or `bun` on PATH (install Bun or @inixiative/archive first).',
+          'Local Archive requires `bun` or `archive` on PATH (install Bun or @inixiative/archive first).',
         );
       }
-      const command = hasArchive ? 'archive' : 'bunx';
-      const args = hasArchive ? archiveArgs : ['@inixiative/archive@latest', ...archiveArgs];
+      // why: prefer `bunx @inixiative/archive@latest` so re-running setup upgrades stale global installs
+      const command = hasBun ? 'bunx' : 'archive';
+      const args = hasBun ? ['@inixiative/archive@latest', ...archiveArgs] : archiveArgs;
       const run = await exec(command, args, { cwd, timeoutMs: 170_000 });
       if (run.timedOut) {
         return relayedOperationRefusal('timed_out', 'archive setup timed out.');

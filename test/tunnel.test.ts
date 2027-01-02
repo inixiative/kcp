@@ -388,9 +388,9 @@ describe('makeKcpDeviceHandlers', () => {
       cwd,
       exec: async (command, args) => {
         recorded.push({ command, args });
-        if (command === 'archive' && args[0] === '--help')
-          return { exitCode: 0, stdout: 'usage', stderr: '', timedOut: false };
-        if (command === 'archive' && args[0] === 'setup')
+        if (command === 'bun' && args[0] === '--version')
+          return { exitCode: 0, stdout: '1.4.4', stderr: '', timedOut: false };
+        if (command === 'bunx' && args[0] === '@inixiative/archive@latest' && args[1] === 'setup')
           return { exitCode: 0, stdout: archiveOutput, stderr: '', timedOut: false };
         return { exitCode: 1, stdout: '', stderr: '', timedOut: false };
       },
@@ -429,8 +429,9 @@ describe('makeKcpDeviceHandlers', () => {
       },
     });
     expect(recorded[1]).toEqual({
-      command: 'archive',
+      command: 'bunx',
       args: [
+        '@inixiative/archive@latest',
         'setup',
         '--kingdom',
         'https://api.kingdom.inixiative.com',
@@ -453,6 +454,35 @@ describe('makeKcpDeviceHandlers', () => {
         input: { organizationId: id(1), projectId: id(2) },
       }),
     ).toMatchObject({ ok: false, refusal: 'capture_declined' });
+
+    // Falls back to local archive binary when bun is unavailable.
+    const fallbackRecorded: Array<{ command: string; args: readonly string[] }> = [];
+    const fallbackHandlers = makeKcpDeviceHandlers({
+      url: 'https://api.kingdom.inixiative.com',
+      home: await tempDir('kcp-home-'),
+      cwd,
+      exec: async (command, args) => {
+        fallbackRecorded.push({ command, args });
+        if (command === 'bun') return { exitCode: 1, stdout: '', stderr: '', timedOut: false };
+        if (command === 'archive' && args[0] === '--help')
+          return { exitCode: 0, stdout: 'usage', stderr: '', timedOut: false };
+        if (command === 'archive' && args[0] === 'setup')
+          return {
+            exitCode: 0,
+            stdout: JSON.stringify({ sourceId: id(77), published: true, agentsInstalled: true }),
+            stderr: '',
+            timedOut: false,
+          };
+        return { exitCode: 1, stdout: '', stderr: '', timedOut: false };
+      },
+    });
+    const fallbackOk = await fallbackHandlers['archive.setup']?.({
+      ...baseFrame,
+      operation: 'archive.setup',
+      input: { organizationId: id(1), projectId: id(2), confirmCapture: true },
+    });
+    expect(fallbackOk).toMatchObject({ ok: true, result: { configured: true } });
+    expect(fallbackRecorded.at(-1)?.command).toBe('archive');
   });
 
   test('foundry.setup honors repoPath and rejects unsafe inputs', async () => {
