@@ -1,4 +1,5 @@
 export * from './call';
+export * from './daemon';
 export * from './deviceOps';
 export * from './kingdom';
 export * from './kingdomReach';

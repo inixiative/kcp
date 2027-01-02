@@ -1,6 +1,23 @@
 #!/usr/bin/env node
+import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
+import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { fetchActiveReleaseEntry } from '@inixiative/daemon';
 import { runCli } from './cli';
+
+// Delegate global `kcp` invocations (including Claude hooks) to the active proven daemon release.
+if (process.env.KCP_DELEGATED !== '1' && !process.env.INIXIATIVE_DAEMON_RELEASE_DIR) {
+  const activeEntry = fetchActiveReleaseEntry('kcp', 'dist/cli.js');
+  const currentEntry = resolve(fileURLToPath(import.meta.url));
+  if (activeEntry && resolve(activeEntry) !== currentEntry) {
+    const res = spawnSync(process.execPath, [activeEntry, ...process.argv.slice(2)], {
+      stdio: 'inherit',
+      env: { ...process.env, KCP_DELEGATED: '1' },
+    });
+    process.exit(res.status ?? 1);
+  }
+}
 
 // RFC 9562 UUIDv7 shim so `@inixiative/signet` works natively under Node >= 20 without Bun.
 const randomUUIDv7 = (): string => {

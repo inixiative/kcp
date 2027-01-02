@@ -1,6 +1,6 @@
 {
   "name": "@inixiative/kcp",
-  "version": "0.5.3",
+  "version": "0.6.0",
   "description": "KCP, the Kingdom CLI protocol: sign in to Kingdom once, relay Signet-gated device operations over Kingdom's InstallationSocket, and run CLI commands as typed Signet operations.",
   "type": "module",
   "main": "src/index.ts",
@@ -16,7 +16,7 @@
     "dist"
   ],
   "scripts": {
-    "build": "bun build src/cliEntry.ts --target=node --outfile=dist/cli.js && chmod +x dist/cli.js",
+    "build": "bun build src/cliEntry.ts --target=node --outfile=dist/cli.js && bun build src/daemonWorker.ts --target=node --outfile=dist/daemonWorker.js && chmod +x dist/cli.js dist/daemonWorker.js",
     "typecheck": "tsc --noEmit",
     "test": "bun test",
     "check:all": "bun run build && bun run typecheck && bun run lint && bun run test",
@@ -34,13 +34,14 @@
   ],
   "license": "MIT",
   "dependencies": {
-    "@inixiative/integrations": "^0.20.1",
+    "@inixiative/daemon": "^0.1.0",
+    "@inixiative/integrations": "^0.21.0",
     "@inixiative/signet": "^0.38.5",
     "zod": "^4.3.6"
   },
   "devDependencies": {
     "@biomejs/biome": "2.5.2",
-    "@inixiative/config": "^0.5.389",
+    "@inixiative/config": "^0.5.390",
     "@types/bun": "1.4.4",
     "lefthook": "2.1.9",
     "typescript": "6.0.3"

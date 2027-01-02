@@ -621,6 +621,9 @@ describe('makeKcpDeviceHandlers', () => {
       'archive.setup',
       'claudeCode.wire',
       'command.run',
+      'daemon.configure',
+      'daemon.status',
+      'daemon.update',
       'device.inspect',
       'foundry.setup',
     ]);
