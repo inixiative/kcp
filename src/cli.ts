@@ -1,11 +1,11 @@
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline/promises';
 import { parseArgs } from 'node:util';
-import type { DaemonOptions } from '@inixiative/daemon';
+import { type DaemonOptions, fetchDaemonStatus, runServiceDaemonCli } from '@inixiative/daemon';
 import { heldCredentials, installationPaths, SignetHttpError } from '@inixiative/signet';
 import { grantedOperations } from './call';
 import { isClaudeHookEvent, runClaudeHook } from './claudeHook';
-import { installKcpDaemon, uninstallKcpDaemon } from './daemon';
+import { installKcpDaemon, toKcpDaemonServiceStatus, uninstallKcpDaemon } from './daemon';
 import { defaultKingdomUrl, kcpHome, savedKingdomUrl } from './kingdom';
 import { fetchKingdomReach, formatMap, kingdomMap } from './kingdomReach';
 import { NoOperationsError } from './operations';
@@ -34,6 +34,7 @@ export const usage = `KCP, the Kingdom CLI protocol
   kcp login --signet FILE|SIGNET_ID [--token -|env] [--url URL]
   kcp logout [--url URL]
   kcp status [--url URL]
+  kcp daemon <status|enable|disable|pause|resume|restart|update|auto-update|logs>
   kcp map [--json] --token -|env [--url URL]
   kcp hook claude <UserPromptSubmit|PostToolUse> [--on RESOURCE]
 
@@ -47,7 +48,7 @@ export const usage = `KCP, the Kingdom CLI protocol
 
   kcp setup pairs this computer with Kingdom (auto-linking to Setup when --code is passed) and
   installs KCP as a persistent auto-updating background service via @inixiative/daemon
-  (pass --foreground to run the tunnel in this terminal instead; disable anytime with \`daemon disable kcp\`).
+  (pass --foreground to run the tunnel in this terminal instead; disable anytime with \`kcp daemon disable\`).
   kcp operations prints every call this machine's Signets grant, where each may go and the input
   it takes. kcp call makes one, on any integration: Kingdom runs it and holds the credential.
 
@@ -246,6 +247,9 @@ export async function main(
   daemonOptions?: DaemonOptions,
 ) {
   const [command, ...rest] = argv;
+  if (command === 'daemon') {
+    return runServiceDaemonCli('kcp', rest, daemonOptions);
+  }
   if (command === 'hook') {
     const [harness, event, ...hookArgs] = rest;
     if (harness !== 'claude' || !isClaudeHookEvent(event)) return 0;
@@ -317,9 +321,7 @@ export async function main(
         `✓ KCP background service installed (${runtimeLabel}, auto-updates ${reg.autoUpdate}).`,
       );
       console.error('  You can close this terminal — KCP stays connected in the background.');
-      console.error(
-        '  Manage anytime with: npx @inixiative/daemon status kcp | npx @inixiative/daemon disable kcp',
-      );
+      console.error('  Manage anytime with: kcp daemon status | kcp daemon disable');
       return 0;
     } catch (error) {
       console.error(
@@ -401,8 +403,15 @@ export async function main(
     return removed.withdrawError ? 1 : 0;
   }
   if (command === 'status') {
-    const current = await status(home, url);
-    print(current);
+    const [current, daemonStatuses] = await Promise.all([
+      status(home, url),
+      fetchDaemonStatus('kcp', daemonOptions).catch(() => []),
+    ]);
+    const kcpDaemon = daemonStatuses[0];
+    print({
+      ...current,
+      daemon: kcpDaemon ? toKcpDaemonServiceStatus(kcpDaemon) : null,
+    });
     return current.loggedIn ? 0 : 1;
   }
   if (!token)

@@ -16,6 +16,9 @@ import {
   applyServiceSettings,
   type DaemonOptions,
   fetchDaemonStatus,
+  type ManagedAppServiceId,
+  managedAppServiceIds,
+  type ServiceStatus,
   triggerServiceUpdate,
 } from '@inixiative/daemon';
 import {
@@ -708,8 +711,12 @@ export function makeKcpDeviceHandlers(
     'daemon.status': async (frame) => {
       try {
         const statuses = await fetchDaemonStatus(frame.input.service, deps.daemonOptions);
+        const appStatuses = statuses.filter(
+          (status): status is ServiceStatus & { id: ManagedAppServiceId } =>
+            (managedAppServiceIds as readonly string[]).includes(status.id),
+        );
         return relayedOperationResult({
-          services: statuses.map(toKcpDaemonServiceStatus),
+          services: appStatuses.map(toKcpDaemonServiceStatus),
         });
       } catch (error) {
         return relayedOperationRefusal(
@@ -723,7 +730,7 @@ export function makeKcpDeviceHandlers(
       if (deps.daemonMode && frame.input.service === 'kcp' && frame.input.enabled === false) {
         return relayedOperationRefusal(
           'invalid_request',
-          'Cannot disable kcp over its own tunnel; run `npx @inixiative/daemon disable kcp` locally.',
+          'Cannot disable kcp over its own tunnel; run `kcp daemon disable` locally.',
         );
       }
       try {
@@ -756,7 +763,9 @@ export function makeKcpDeviceHandlers(
           service: outcome.serviceId,
           state: outcome.state,
           ...('target' in outcome && outcome.target ? { target: outcome.target } : {}),
-          ...('detail' in outcome && outcome.detail ? { detail: outcome.detail } : {}),
+          ...('detail' in outcome && outcome.detail
+            ? { detail: outcome.detail.slice(0, 1_000) }
+            : {}),
         });
       } catch (error) {
         return relayedOperationRefusal(
