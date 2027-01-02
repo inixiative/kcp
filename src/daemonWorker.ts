@@ -13,6 +13,9 @@ await runUnitSupervisor({
   serviceId: 'kcp',
   unitId: KCP_DAEMON_UNIT_ID,
   source,
+  // Follower mode: the coordinator daemon (`com.inixiative.daemon`) polls & stages KCP updates;
+  // this unit watches `state.json` / trigger files and performs graceful rolling restarts.
+  pollUpdates: false,
   // Health = process up & listening (never "connected", so offline laptops don't reject good releases).
   readyAfterMs: 5_000,
   startUnit: async () => {

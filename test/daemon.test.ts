@@ -1,15 +1,17 @@
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   disableService,
   fetchHold,
+  managedAppServiceIds,
   type OsServiceManager,
   type OsUnitSpec,
   registerService,
   writeHold,
 } from '@inixiative/daemon';
+import { main } from '../src/cli';
 import { installKcpDaemon, KCP_DAEMON_LABEL, uninstallKcpDaemon } from '../src/daemon';
 import { makeKcpDeviceHandlers } from '../src/deviceOps';
 
@@ -64,6 +66,7 @@ describe('KCP daemon adoption and Signet daemon.* operations', () => {
     });
     expect(reg.enabled).toBe(true);
     expect(reg.autoUpdate).toBe('apply');
+    expect(reg.manifest.staging).toBe('coordinator');
     expect(osManager.loaded.has(KCP_DAEMON_LABEL)).toBe(true);
 
     // Register a sibling service (foundry) to test remote enable/disable.
@@ -99,6 +102,17 @@ describe('KCP daemon adoption and Signet daemon.* operations', () => {
         throw new Error('offline');
       }) as unknown as typeof fetch,
     });
+
+    // Unfiltered daemon.status returns ONLY the 3 managed app services (never the coordinator 'daemon')
+    const allStatusRes = await handlers['daemon.status']?.({
+      ...baseFrame,
+      operation: 'daemon.status',
+      input: {},
+    });
+    expect(allStatusRes?.ok).toBe(true);
+    if (allStatusRes?.ok) {
+      expect(allStatusRes.result.services.map((s) => s.id)).toEqual([...managedAppServiceIds]);
+    }
 
     // daemon.status reports KCP running with autoUpdate=apply
     const statusRes = await handlers['daemon.status']?.({
@@ -224,6 +238,79 @@ describe('KCP daemon adoption and Signet daemon.* operations', () => {
     expect(foundryMissingRepo?.ok).toBe(false);
     if (foundryMissingRepo && !foundryMissingRepo.ok) {
       expect(foundryMissingRepo.refusal).toBe('invalid_request');
+    }
+  });
+
+  test('kcp daemon subcommand delegates to runServiceDaemonCli and kcp status includes daemon summary', async () => {
+    const daemonHomeDir = makeTemp('daemon-cli-home-');
+    const kcpHomeDir = makeTemp('kcp-cli-home-');
+    const osManager = makeMemoryManager();
+    const daemonOptions = { daemonHomeDir, osManager, runtimePath: '/usr/local/bin/bun' };
+
+    await installKcpDaemon({
+      home: kcpHomeDir,
+      url: 'https://api.kingdom.inixiative.com',
+      daemonOptions,
+    });
+
+    const stdout: string[] = [];
+    const writeSpy = spyOn(process.stdout, 'write').mockImplementation((chunk) => {
+      stdout.push(String(chunk));
+      return true;
+    });
+    const logSpy = spyOn(console, 'log').mockImplementation((line) => {
+      stdout.push(`${String(line)}\n`);
+    });
+    try {
+      expect(
+        await main(
+          ['daemon', 'auto-update', 'off'],
+          { KCP_HOME: kcpHomeDir },
+          undefined,
+          daemonOptions,
+        ),
+      ).toBe(0);
+      stdout.length = 0;
+
+      expect(
+        await main(
+          ['daemon', 'status', '--json'],
+          { KCP_HOME: kcpHomeDir },
+          undefined,
+          daemonOptions,
+        ),
+      ).toBe(0);
+      const parsedDaemon = JSON.parse(stdout.join('')) as Array<{ id: string; autoUpdate: string }>;
+      expect(parsedDaemon).toHaveLength(1);
+      expect(parsedDaemon[0]?.id).toBe('kcp');
+      expect(parsedDaemon[0]?.autoUpdate).toBe('off');
+      stdout.length = 0;
+
+      expect(
+        await main(['daemon', 'pause'], { KCP_HOME: kcpHomeDir }, undefined, daemonOptions),
+      ).toBe(0);
+      expect(osManager.loaded.has(KCP_DAEMON_LABEL)).toBe(false);
+      stdout.length = 0;
+
+      expect(
+        await main(
+          ['status', '--url', 'https://api.kingdom.inixiative.com'],
+          { KCP_HOME: kcpHomeDir },
+          undefined,
+          daemonOptions,
+        ),
+      ).toBe(1);
+      const parsedStatus = JSON.parse(stdout.join('')) as {
+        loggedIn: boolean;
+        daemon: { id: string; enabled: boolean; holdReason: string | null } | null;
+      };
+      expect(parsedStatus.loggedIn).toBe(false);
+      expect(parsedStatus.daemon?.id).toBe('kcp');
+      expect(parsedStatus.daemon?.enabled).toBe(false);
+      expect(parsedStatus.daemon?.holdReason).toBe('stopped');
+    } finally {
+      writeSpy.mockRestore();
+      logSpy.mockRestore();
     }
   });
 });

@@ -1,17 +1,18 @@
-import { cpSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   createNpmReleaseSource,
   type DaemonOptions,
-  daemonHome,
   effectiveServiceSettings,
   enableService,
   ensureBlessedBun,
   fetchDaemonConfig,
   isSemver,
+  type ManagedAppServiceId,
   registerService,
+  resolveDurableFallback,
   type ServiceStatus,
   TERMINAL_HOLD_EXIT_CODE,
   unregisterService,
@@ -68,14 +69,7 @@ const resolveInstalledFallback = (
   if (!isTransientPackageDir(pkg.dir) || daemonOptions?.skipOsUnits) {
     return { id: pkg.version, dir: pkg.dir };
   }
-  // Copy transient npx/bunx cache packages into a durable directory under daemonHome so the
-  // launcher stays runnable after npm/bun prunes its temp cache.
-  const durableDir = join(daemonHome(daemonOptions), 'installed', 'kcp', pkg.version);
-  if (!existsSync(join(durableDir, KCP_DAEMON_ENTRY))) {
-    mkdirSync(dirname(durableDir), { recursive: true, mode: 0o700 });
-    cpSync(pkg.dir, durableDir, { recursive: true, force: true });
-  }
-  return { id: pkg.version, dir: durableDir };
+  return resolveDurableFallback('kcp', pkg.version, pkg.dir, KCP_DAEMON_ENTRY, daemonOptions);
 };
 
 export const createKcpReleaseSource = (daemonOptions?: DaemonOptions) => {
@@ -107,7 +101,9 @@ const inheritedExtraPathEntries = (): string[] => {
   ];
 };
 
-export const toKcpDaemonServiceStatus = (status: ServiceStatus): KcpDaemonServiceStatus => ({
+export const toKcpDaemonServiceStatus = (
+  status: ServiceStatus & { id: ManagedAppServiceId },
+): KcpDaemonServiceStatus => ({
   id: status.id,
   registered: status.registered,
   enabled: status.enabled,
@@ -152,6 +148,7 @@ export const installKcpDaemon = async (input: InstallKcpDaemonInput) => {
       id: 'kcp',
       workingDirectory: homedir(),
       source: { kind: 'npm', packageName: KCP_PACKAGE_NAME, versionFeed: 'config' },
+      staging: 'coordinator',
       ...(installedFallback ? { installedFallback } : {}),
       env: {
         KCP_HOME: input.home,
