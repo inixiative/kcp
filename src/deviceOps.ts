@@ -720,6 +720,12 @@ export function makeKcpDeviceHandlers(
     },
 
     'daemon.configure': async (frame) => {
+      if (deps.daemonMode && frame.input.service === 'kcp' && frame.input.enabled === false) {
+        return relayedOperationRefusal(
+          'invalid_request',
+          'Cannot disable kcp over its own tunnel; run `npx @inixiative/daemon disable kcp` locally.',
+        );
+      }
       try {
         const updated = await applyServiceSettings(
           frame.input.service,

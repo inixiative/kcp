@@ -1,24 +1,13 @@
 #!/usr/bin/env bun
-import {
-  createNpmReleaseSource,
-  drainActiveWork,
-  runUnitSupervisor,
-  TERMINAL_HOLD_EXIT_CODE,
-} from '@inixiative/daemon';
-import { KCP_DAEMON_UNIT_ID, kcpPackageInfo } from './daemon';
+import { drainActiveWork, runUnitSupervisor, TERMINAL_HOLD_EXIT_CODE } from '@inixiative/daemon';
+import { createKcpReleaseSource, KCP_DAEMON_UNIT_ID } from './daemon';
 import { defaultKingdomUrl, kcpHome, savedKingdomUrl } from './kingdom';
 import { connectDeviceTunnel, type TunnelControl } from './tunnel';
 
 const home = kcpHome(process.env);
 const url = defaultKingdomUrl(undefined, await savedKingdomUrl(home), process.env);
 const cwd = process.cwd();
-const pkg = kcpPackageInfo();
-
-const source = createNpmReleaseSource({
-  packageName: '@inixiative/kcp',
-  versionFeed: 'config',
-  ...(pkg.version !== '0.0.0' ? { installedFallback: { id: pkg.version, dir: pkg.dir } } : {}),
-});
+const source = createKcpReleaseSource();
 
 await runUnitSupervisor({
   serviceId: 'kcp',
@@ -55,13 +44,22 @@ await runUnitSupervisor({
           `[kcp-daemon] notice: ${error instanceof Error ? error.message : String(error)}`,
         );
       },
-    }).then((result) => {
-      process.off('SIGINT', onSignal);
-      process.off('SIGTERM', onSignal);
-      if (result.reason === 'revoked') {
-        process.exit(TERMINAL_HOLD_EXIT_CODE);
-      }
-    });
+    })
+      .then((result) => {
+        process.off('SIGINT', onSignal);
+        process.off('SIGTERM', onSignal);
+        if (result.reason === 'revoked') {
+          process.exit(TERMINAL_HOLD_EXIT_CODE);
+        }
+      })
+      .catch((error) => {
+        process.off('SIGINT', onSignal);
+        process.off('SIGTERM', onSignal);
+        console.error(
+          `[kcp-daemon] fatal tunnel error: ${error instanceof Error ? error.message : String(error)}`,
+        );
+        process.exit(1);
+      });
 
     return {
       activeWorkCount: () => tunnelControl?.activeWorkCount() ?? 0,
@@ -76,7 +74,6 @@ await runUnitSupervisor({
         await offer.restart();
       },
       beforeExit: async () => {
-        tunnelControl?.close();
         controller.abort();
       },
     };

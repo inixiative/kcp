@@ -21,7 +21,6 @@ export type TunnelEvent =
 export type TunnelControl = {
   readonly activeWorkCount: () => number;
   readonly beginDrain: () => void;
-  readonly close: () => void;
 };
 
 export type ConnectDeviceTunnelInput = {
@@ -58,11 +57,11 @@ const wrapWithTracking = (
                   operation,
                   requestId,
                   ok: false,
-                  refusal: 'unavailable',
+                  refusal: 'failed',
                 });
                 respond(
                   relayedOperationRefusal(
-                    'unavailable',
+                    'failed',
                     'KCP is restarting onto a new release; retry shortly.',
                   ),
                 );
@@ -171,7 +170,6 @@ export async function connectDeviceTunnel(input: ConnectDeviceTunnelInput): Prom
       beginDrain: () => {
         trackState.draining = true;
       },
-      close: () => finish('aborted'),
     });
 
     if (input.signal?.aborted) {

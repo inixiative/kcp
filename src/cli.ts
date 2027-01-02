@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline/promises';
 import { parseArgs } from 'node:util';
+import type { DaemonOptions } from '@inixiative/daemon';
 import { heldCredentials, installationPaths, SignetHttpError } from '@inixiative/signet';
 import { grantedOperations } from './call';
 import { isClaudeHookEvent, runClaudeHook } from './claudeHook';
@@ -238,7 +239,12 @@ const runDeviceTunnelUntilSignal = async (home: string, url: string) => {
   }
 };
 
-export async function main(argv: readonly string[], env = process.env, io = terminal) {
+export async function main(
+  argv: readonly string[],
+  env = process.env,
+  io = terminal,
+  daemonOptions?: DaemonOptions,
+) {
   const [command, ...rest] = argv;
   if (command === 'hook') {
     const [harness, event, ...hookArgs] = rest;
@@ -299,12 +305,21 @@ export async function main(argv: readonly string[], env = process.env, io = term
       return runDeviceTunnelUntilSignal(home, url);
     }
     try {
-      const reg = await installKcpDaemon({ home, url, cwd: process.cwd() });
+      const reg = await installKcpDaemon({
+        home,
+        url,
+        ...(daemonOptions ? { daemonOptions } : {}),
+      });
+      const runtimeLabel = reg.runtimeVersion
+        ? `${reg.manifest.runtime} ${reg.runtimeVersion}`
+        : reg.manifest.runtime;
       console.error(
-        `✓ KCP background service installed (${reg.manifest.runtime}@${reg.manifest.runtimeVersion ?? 'bun'}, auto-updates ON).`,
+        `✓ KCP background service installed (${runtimeLabel}, auto-updates ${reg.autoUpdate}).`,
       );
       console.error('  You can close this terminal — KCP stays connected in the background.');
-      console.error('  Manage anytime with: daemon status kcp | daemon disable kcp');
+      console.error(
+        '  Manage anytime with: npx @inixiative/daemon status kcp | npx @inixiative/daemon disable kcp',
+      );
       return 0;
     } catch (error) {
       console.error(
@@ -367,7 +382,7 @@ export async function main(argv: readonly string[], env = process.env, io = term
     return 0;
   }
   if (command === 'logout') {
-    await uninstallKcpDaemon();
+    await uninstallKcpDaemon(daemonOptions);
     const removed = await logout(home, url);
     console.error("Removed this machine's key and Signets.");
     if (removed.withdrawError)

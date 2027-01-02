@@ -2,7 +2,14 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { OsServiceManager, OsUnitSpec } from '@inixiative/daemon';
+import {
+  disableService,
+  fetchHold,
+  type OsServiceManager,
+  type OsUnitSpec,
+  registerService,
+  writeHold,
+} from '@inixiative/daemon';
 import { installKcpDaemon, KCP_DAEMON_LABEL, uninstallKcpDaemon } from '../src/daemon';
 import { makeKcpDeviceHandlers } from '../src/deviceOps';
 
@@ -43,21 +50,42 @@ const baseFrame = {
 };
 
 describe('KCP daemon adoption and Signet daemon.* operations', () => {
-  test('installKcpDaemon registers com.inixiative.kcp and daemon.{status,configure,update} manage it', async () => {
+  test('installKcpDaemon registers com.inixiative.kcp, clears prior holds/disabled state, and daemon.* manage services safely', async () => {
     const daemonHomeDir = makeTemp('daemon-home-');
     const kcpHomeDir = makeTemp('kcp-home-');
     const userHome = makeTemp('user-home-');
     const osManager = makeMemoryManager();
+    const daemonOptions = { daemonHomeDir, osManager, runtimePath: '/usr/local/bin/bun' };
 
     const reg = await installKcpDaemon({
       home: kcpHomeDir,
       url: 'https://api.kingdom.inixiative.com',
-      cwd: userHome,
-      skipEnsureBun: true,
-      daemonOptions: { daemonHomeDir, osManager, runtimePath: '/usr/local/bin/bun' },
+      daemonOptions,
     });
     expect(reg.enabled).toBe(true);
+    expect(reg.autoUpdate).toBe('apply');
     expect(osManager.loaded.has(KCP_DAEMON_LABEL)).toBe(true);
+
+    // Register a sibling service (foundry) to test remote enable/disable.
+    await registerService(
+      {
+        id: 'foundry',
+        workingDirectory: userHome,
+        source: { kind: 'npm', packageName: '@inixiative/foundry-acp', versionFeed: 'config' },
+        units: [
+          {
+            id: 'main',
+            label: 'com.inixiative.foundry',
+            entry: 'dist/cli.js',
+            args: [],
+            priority: 'interactive',
+            throttleSeconds: 10,
+            env: {},
+          },
+        ],
+      },
+      daemonOptions,
+    );
 
     const handlers = makeKcpDeviceHandlers({
       url: 'https://api.kingdom.inixiative.com',
@@ -98,18 +126,48 @@ describe('KCP daemon adoption and Signet daemon.* operations', () => {
       expect(updateRes.result).toEqual({ service: 'kcp', state: 'queued' });
     }
 
-    // daemon.configure updates settings scoped to kcp
-    const cfgRes = await handlers['daemon.configure']?.({
+    // In daemonMode, disabling kcp over its own tunnel is refused with invalid_request
+    const selfDisable = await handlers['daemon.configure']?.({
       ...baseFrame,
       operation: 'daemon.configure',
-      input: { service: 'kcp', autoUpdate: 'check', enabled: false },
+      input: { service: 'kcp', enabled: false },
     });
-    expect(cfgRes?.ok).toBe(true);
-    if (cfgRes?.ok) {
-      expect(cfgRes.result.service.autoUpdate).toBe('check');
-      expect(cfgRes.result.service.enabled).toBe(false);
+    expect(selfDisable?.ok).toBe(false);
+    if (selfDisable && !selfDisable.ok) {
+      expect(selfDisable.refusal).toBe('invalid_request');
     }
+    expect(osManager.loaded.has(KCP_DAEMON_LABEL)).toBe(true);
+
+    // Configuring another service (foundry) works cleanly
+    const foundryCfg = await handlers['daemon.configure']?.({
+      ...baseFrame,
+      operation: 'daemon.configure',
+      input: { service: 'foundry', autoUpdate: 'check', enabled: false },
+    });
+    expect(foundryCfg?.ok).toBe(true);
+    if (foundryCfg?.ok) {
+      expect(foundryCfg.result.service.autoUpdate).toBe('check');
+      expect(foundryCfg.result.service.enabled).toBe(false);
+    }
+    expect(osManager.loaded.has('com.inixiative.foundry')).toBe(false);
+
+    // Re-running installKcpDaemon clears both a disabled state and a terminal hold
+    await disableService('kcp', daemonOptions);
+    await writeHold(
+      'kcp',
+      { reason: 'terminal', since: Date.now(), detail: 'revoked' },
+      daemonOptions,
+    );
     expect(osManager.loaded.has(KCP_DAEMON_LABEL)).toBe(false);
+
+    const reinstalled = await installKcpDaemon({
+      home: kcpHomeDir,
+      url: 'https://api.kingdom.inixiative.com',
+      daemonOptions,
+    });
+    expect(reinstalled.enabled).toBe(true);
+    expect(osManager.loaded.has(KCP_DAEMON_LABEL)).toBe(true);
+    expect(await fetchHold('kcp', daemonOptions)).toBeNull();
 
     await uninstallKcpDaemon({ daemonHomeDir, osManager });
   });

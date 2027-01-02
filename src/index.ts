@@ -1,5 +1,11 @@
 export * from './call';
-export * from './daemon';
+export {
+  type InstallKcpDaemonInput,
+  installKcpDaemon,
+  KCP_DAEMON_LABEL,
+  KCP_DAEMON_UNIT_ID,
+  uninstallKcpDaemon,
+} from './daemon';
 export * from './deviceOps';
 export * from './kingdom';
 export * from './kingdomReach';
