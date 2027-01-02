@@ -480,17 +480,36 @@ export function makeKcpDeviceHandlers(
         ...(frame.input.confirmCapture ? ['--yes'] : []),
       ];
       const hasBun = await checkBinary(exec, 'bun', ['--version']);
-      const hasArchive = hasBun ? false : await checkBinary(exec, 'archive', ['--help']);
-      if (!hasBun && !hasArchive) {
+      let upgradeDetail: string | undefined;
+      if (hasBun) {
+        // why: upgrade the global install before running `archive setup` so launchd units stay pointed
+        // at ~/.bun/install/global/node_modules/@inixiative/archive (required by `archive update`),
+        // never at a transient bunx cache path
+        const upgrade = await exec('bun', ['add', '-g', '@inixiative/archive@latest'], {
+          cwd,
+          timeoutMs: 60_000,
+        });
+        if (upgrade.timedOut) {
+          upgradeDetail = 'bun add -g @inixiative/archive@latest timed out.';
+        } else if (upgrade.exitCode !== 0) {
+          upgradeDetail = (upgrade.stderr || upgrade.stdout || 'bun add -g failed').slice(0, 450);
+        }
+      }
+      const bunGlobalArchive = join(homedir(), '.bun', 'bin', 'archive');
+      let archiveCommand: string | undefined;
+      if (await checkBinary(exec, 'archive', ['--help'])) {
+        archiveCommand = 'archive';
+      } else if (await checkBinary(exec, bunGlobalArchive, ['--help'])) {
+        archiveCommand = bunGlobalArchive;
+      }
+      if (!archiveCommand) {
+        if (upgradeDetail) return relayedOperationRefusal('failed', upgradeDetail);
         return relayedOperationRefusal(
           'prerequisite_missing',
-          'Local Archive requires `bun` or `archive` on PATH (install Bun or @inixiative/archive first).',
+          'Local Archive requires `bun` on PATH (install Bun so @inixiative/archive can be installed globally).',
         );
       }
-      // why: prefer `bunx @inixiative/archive@latest` so re-running setup upgrades stale global installs
-      const command = hasBun ? 'bunx' : 'archive';
-      const args = hasBun ? ['@inixiative/archive@latest', ...archiveArgs] : archiveArgs;
-      const run = await exec(command, args, { cwd, timeoutMs: 170_000 });
+      const run = await exec(archiveCommand, archiveArgs, { cwd, timeoutMs: 170_000 });
       if (run.timedOut) {
         return relayedOperationRefusal('timed_out', 'archive setup timed out.');
       }
