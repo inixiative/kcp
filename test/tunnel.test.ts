@@ -388,6 +388,10 @@ describe('makeKcpDeviceHandlers', () => {
       cwd,
       exec: async (command, args) => {
         recorded.push({ command, args });
+        if (command === 'bun' && args[0] === '--version')
+          return { exitCode: 0, stdout: '1.4.4', stderr: '', timedOut: false };
+        if (command === 'bun' && args[0] === 'add')
+          return { exitCode: 0, stdout: 'installed', stderr: '', timedOut: false };
         if (command === 'archive' && args[0] === '--help')
           return { exitCode: 0, stdout: 'usage', stderr: '', timedOut: false };
         if (command === 'archive' && args[0] === 'setup')
@@ -429,6 +433,10 @@ describe('makeKcpDeviceHandlers', () => {
       },
     });
     expect(recorded[1]).toEqual({
+      command: 'bun',
+      args: ['add', '-g', '@inixiative/archive@latest'],
+    });
+    expect(recorded[3]).toEqual({
       command: 'archive',
       args: [
         'setup',
